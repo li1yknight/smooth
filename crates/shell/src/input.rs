@@ -1068,6 +1068,7 @@ impl App {
                     self.act(if new { Act::NewWindow(id) } else { Act::App(id) }, at);
                 }
             }
+            Key::Layout => self.after(Tick::Layout, 250),
             Key::VolumeUp => self.volume(2),
             Key::VolumeDown => self.volume(-2),
             Key::Mute => {

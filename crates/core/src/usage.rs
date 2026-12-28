@@ -152,6 +152,60 @@ fn moment(v: &Value) -> Option<i64> {
     Some(t)
 }
 
+/// What Anthropic answers about the account Claude Code is signed in with: the session, the
+/// week, and the week of one model when the plan counts it apart.
+pub fn claude_account(json: &str, seen: i64) -> Option<Plan> {
+    let v: Value = serde_json::from_str(json).ok()?;
+    let mut windows = vec![];
+    for (key, label, long) in [("five_hour", "", 5 * 3600), ("seven_day", "", 7 * DAY), ("seven_day_opus", "Opus", 7 * DAY), ("seven_day_sonnet", "Sonnet", 7 * DAY)] {
+        let Some(w) = v.get(key).filter(|w| w.is_object()) else { continue };
+        let Some(used) = num(w, &["utilization"]) else { continue };
+        windows.push(Window { label: label.into(), used: used.clamp(0.0, 100.0) as f32, resets_at: w.get("resets_at").and_then(moment).unwrap_or(0), length: long });
+    }
+    (!windows.is_empty()).then(|| Plan { id: "claude".into(), name: "Claude".into(), maker: "Claude".into(), windows, seen, spare: 0 })
+}
+
+/// The answer of `codex app-server` to `account/rateLimits/read`.
+pub fn codex_app(json: &str, seen: i64) -> Option<Plan> {
+    let v: Value = serde_json::from_str(json).ok()?;
+    let limits = v.pointer("/result/rateLimits")?;
+    let mut windows = vec![];
+    for k in ["primary", "secondary"] {
+        let Some(w) = limits.get(k).filter(|w| w.is_object()) else { continue };
+        windows.push(Window {
+            label: String::new(),
+            used: num(w, &["usedPercent"])?.clamp(0.0, 100.0) as f32,
+            resets_at: num(w, &["resetsAt"]).map(secs).unwrap_or(0),
+            length: length(num(w, &["windowDurationMins"])),
+        });
+    }
+    (!windows.is_empty()).then(|| Plan { id: "codex".into(), name: "Codex".into(), maker: "Codex".into(), windows, seen, spare: 0 })
+}
+
+/// What the language server of Antigravity says to `GetUserStatus`: every model has a share left of
+/// one of two pools, Claude and Gemini, which start over every five hours.
+pub fn antigravity(json: &str, seen: i64) -> Option<Plan> {
+    let v: Value = serde_json::from_str(json).ok()?;
+    let models = v.pointer("/userStatus/cascadeModelConfigData/clientModelConfigs")?.as_array()?;
+    let mut pools: Vec<(String, f64, i64)> = vec![];
+    for m in models {
+        let Some(q) = m.get("quotaInfo") else { continue };
+        let label = m.get("label").and_then(|l| l.as_str()).unwrap_or("");
+        let pool = if label.starts_with("Claude") { "Claude" } else { "Gemini" };
+        // Nothing written means nothing left: zero is left out of these answers.
+        let left = num(q, &["remainingFraction"]).unwrap_or(0.0).clamp(0.0, 1.0);
+        let resets_at = q.get("resetTime").and_then(moment).unwrap_or(0);
+        match pools.iter_mut().find(|p| p.0 == pool) {
+            Some(p) if left < p.1 => *p = (pool.into(), left, resets_at),
+            Some(_) => {}
+            None => pools.push((pool.into(), left, resets_at)),
+        }
+    }
+    pools.sort_by(|a, b| a.0.cmp(&b.0).reverse());
+    let windows: Vec<_> = pools.into_iter().map(|(label, left, resets_at)| Window { label, used: ((1.0 - left) * 100.0) as f32, resets_at, length: 5 * 3600 }).collect();
+    (!windows.is_empty()).then(|| Plan { id: "antigravity".into(), name: "Antigravity".into(), maker: "Antigravity".into(), windows, seen, spare: 0 })
+}
+
 /// What Claude Code passes to a status line command on stdin.
 pub fn claude(json: &str, seen: i64) -> Option<Plan> {
     let v: Value = serde_json::from_str(json).ok()?;
@@ -303,6 +357,38 @@ mod tests {
     use super::*;
     fn win(used: f32, resets_at: i64, length: i64) -> Window {
         Window { label: String::new(), used, resets_at, length }
+    }
+    #[test]
+    fn reads_the_claude_account() {
+        let j = r#"{"five_hour":{"utilization":59.0,"resets_at":"2026-12-26T19:50:00+00:00"},"seven_day":{"utilization":23.0,"resets_at":"2026-12-31T05:00:00+00:00"},"seven_day_opus":null,"seven_day_sonnet":{"utilization":4}}"#;
+        let p = claude_account(j, 9).unwrap();
+        let day = |d| Date::new(2026, 12, d).days() * DAY;
+        assert_eq!(p.id, "claude");
+        assert_eq!(p.windows[0], win(59.0, day(26) + 19 * 3600 + 50 * 60, 5 * 3600));
+        assert_eq!(p.windows[1], win(23.0, day(31) + 5 * 3600, 7 * DAY));
+        assert_eq!((p.windows[2].label.as_str(), p.windows.len()), ("Sonnet", 3));
+        assert_eq!(claude_account(r#"{"error":{"type":"authentication_error"}}"#, 0), None);
+    }
+    #[test]
+    fn reads_the_codex_app_server() {
+        let j = r#"{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":14,"windowDurationMins":300,"resetsAt":1798315814},"secondary":{"usedPercent":2,"windowDurationMins":10080,"resetsAt":1798902614}}}}"#;
+        let p = codex_app(j, 5).unwrap();
+        assert_eq!((p.id.as_str(), p.seen), ("codex", 5));
+        assert_eq!(p.windows, [win(14.0, 1798315814, 5 * 3600), win(2.0, 1798902614, 7 * DAY)]);
+        assert_eq!(codex_app(r#"{"id":2,"error":{}}"#, 0), None);
+    }
+    #[test]
+    fn reads_antigravity_pools() {
+        let j = r#"{"userStatus":{"cascadeModelConfigData":{"clientModelConfigs":[
+            {"label":"Gemini Neon (High)","quotaInfo":{"remainingFraction":0.75,"resetTime":"2026-12-26T19:23:23Z"}},
+            {"label":"Gemini Carbon (Low)","quotaInfo":{"remainingFraction":0.9,"resetTime":"2026-12-26T19:23:23Z"}},
+            {"label":"Claude Opus 5.5 (High)","quotaInfo":{"resetTime":"2026-12-26T20:20:15Z"}},
+            {"label":"No quota"}]}}}"#;
+        let p = antigravity(j, 1).unwrap();
+        let w: Vec<_> = p.windows.iter().map(|w| (w.label.as_str(), w.used.round() as i32)).collect();
+        assert_eq!(w, [("Gemini", 25), ("Claude", 100)]);
+        assert_eq!(p.windows[0].resets_at, Date::new(2026, 12, 26).days() * DAY + 19 * 3600 + 23 * 60 + 23);
+        assert_eq!(antigravity(r#"{"userStatus":{}}"#, 0), None);
     }
     #[test]
     fn reads_claude() {

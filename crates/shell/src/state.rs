@@ -174,6 +174,8 @@ pub enum Act {
     ShowDesktop,
     CloseWindow(isize),
     Media(os::media::Cmd),
+    /// Go to the app that plays, by its id: the window, or the tab, that has the song.
+    Player(String),
     Timer(i64),
     Focus,
     TimerPause,
@@ -335,6 +337,7 @@ pub enum Pill {
     /// Agents that wait or work, when there is nothing else to tell.
     Agents,
     Volume,
+    Input,
     Toast,
     Shot,
     Code,
@@ -396,6 +399,10 @@ pub struct State {
     pub code: Option<Code>,
     pub shot: Option<Shot>,
     pub volume_until: Option<Instant>,
+    /// The input method that was switched to, and until when the pill says so.
+    pub input: Option<(String, Instant)>,
+    /// The keyboard layout last seen, so that the same one is not announced twice.
+    pub input_hkl: isize,
     pub tray: Vec<os::tray::Icon>,
 
     pub weather: Option<Weather>,
@@ -482,6 +489,8 @@ impl State {
             code: None,
             shot: None,
             volume_until: None,
+            input: None,
+            input_hkl: 0,
             tray: vec![],
             weather: None,
             towns: vec![],
@@ -597,6 +606,8 @@ impl State {
         let shot = self.shot.map(|s| s.until).filter(|t| *t > now);
         if self.volume_until.is_some_and(|t| t > now) {
             Pill::Volume
+        } else if self.input.as_ref().is_some_and(|i| i.1 > now) {
+            Pill::Input
         } else if shot.is_some() && shot > toast {
             // Of these two whichever came last.
             Pill::Shot

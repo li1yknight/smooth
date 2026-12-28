@@ -137,6 +137,7 @@ pub fn key(st: &State, w: &What) -> Key {
             match st.pill() {
                 Pill::Media => format!("m{}", st.track.as_ref().map_or("", |t| t.title.as_str())),
                 Pill::Shot => format!("s{}", st.shot.map_or(0, |s| s.id)),
+                Pill::Input => format!("i{}", st.input.as_ref().map_or("", |i| i.0.as_str())),
                 Pill::Toast => st.toast.as_ref().map_or(String::new(), |t| format!("t{}{}", t.note.id, t.note.title)),
                 p => format!("{p:?}"),
             },

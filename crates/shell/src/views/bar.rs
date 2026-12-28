@@ -127,6 +127,7 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
                 _ => ("T3 Code".into(), st.t3().map_or(Act::Toggle(What::Home), |a| Act::App(a.id.clone()))),
             },
             Pill::Shot => (tr("Screenshot").into(), Act::Open(What::Shot)),
+            Pill::Input => (st.input.as_ref()?.0.clone(), Act::Url("ms-settings:regionlanguage".into())),
             Pill::Code => (format!("{}: {}", tr("Copy"), st.code.as_ref()?.digits), Act::CopyCode),
             Pill::Media => (st.track.as_ref().map(|t| format!("{} – {}", t.title, t.artist))?, Act::Toggle(What::Home)),
             _ => (tr("Home").to_string(), Act::Toggle(What::Home)),
@@ -717,6 +718,14 @@ fn pill(f: &mut Flow, st: &State) {
             f.gap(12.0);
             f.sized(&percent(v), "100%", 13.0, 600, c.text);
             f.gap(16.0);
+        }
+        Pill::Input => {
+            let name = st.input.as_ref().map_or("", |i| i.0.as_str());
+            f.gap(16.0);
+            f.icon(g::KEYBOARD, 16.0, c.text);
+            f.gap(10.0);
+            f.text(name, 13.0, 600, c.text);
+            f.gap(18.0);
         }
         Pill::Next(start, title) => {
             let min = (start - st.now + 59) / 60;

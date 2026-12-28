@@ -33,6 +33,8 @@ pub enum Key {
     VolumeUp,
     VolumeDown,
     Mute,
+    /// A key that switches the input method was let go; the shell looks whether it did.
+    Layout,
     /// A shortcut that belongs to Windows, but Windows did not get to see it. With Shift?
     Native(u16, bool),
 }
@@ -43,6 +45,8 @@ pub static WIN: AtomicBool = AtomicBool::new(false);
 pub static ALT_TAB: AtomicBool = AtomicBool::new(false);
 pub static VOLUME: AtomicBool = AtomicBool::new(false);
 pub static CLIPS: AtomicBool = AtomicBool::new(false);
+/// Tell the shell when a key that may switch the input method is let go.
+pub static LAYOUT: AtomicBool = AtomicBool::new(false);
 pub static NOTES: AtomicBool = AtomicBool::new(false);
 /// Set by the shell while the window switcher is open.
 pub static SWITCHING: AtomicBool = AtomicBool::new(false);
@@ -368,6 +372,13 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                         SWITCHING.store(false, Relaxed);
                         if let Some(p) = post.as_ref() {
                             p(Key::SwitchDone);
+                        }
+                    }
+                    // Win+Space, Alt+Shift and Ctrl+Shift switch the input method when let go.
+                    const SWITCHERS: [VIRTUAL_KEY; 12] = [VK_SPACE, VK_SHIFT, VK_LSHIFT, VK_RSHIFT, VK_CONTROL, VK_LCONTROL, VK_RCONTROL, VK_MENU, VK_LMENU, VK_RMENU, VK_LWIN, VK_RWIN];
+                    if !down && LAYOUT.load(Relaxed) && SWITCHERS.contains(&VIRTUAL_KEY(k.vkCode as u16)) {
+                        if let Some(p) = post.as_ref() {
+                            p(Key::Layout);
                         }
                     }
                     let v = m.step(k.vkCode as u16, down, &on, k.time, injected);

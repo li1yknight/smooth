@@ -124,6 +124,7 @@ impl App {
                     self.say(tr("Windows did not allow it"), "");
                 }
             }
+            Act::Player(id) => self.player(&id, at.monitor),
             Act::Window(h) => {
                 self.close(false);
                 wins::activate(h);
@@ -428,6 +429,22 @@ impl App {
 
     fn windows_of(&self, id: &str, monitor: isize) -> Vec<isize> {
         self.st.windows_on(id, monitor).iter().map(|w| w.hwnd).collect()
+    }
+    /// A click on what plays. Unlike a click on the icon of its app this never puts it away, and in a
+    /// browser it goes to the tab: the window showing the song, then one with a tab of it, chosen
+    /// through UI Automation, then any window of the app.
+    fn player(&mut self, id: &str, monitor: isize) {
+        let title = self.st.track.as_ref().map(|t| t.title.to_lowercase()).unwrap_or_default();
+        let mine: Vec<(isize, bool)> =
+            self.st.wins.iter().filter(|w| self.st.owner.get(&w.hwnd).is_some_and(|o| o == id)).map(|w| (w.hwnd, !title.is_empty() && w.title.to_lowercase().contains(&title))).collect();
+        let found = mine.iter().find(|w| w.1).or_else(|| mine.iter().find(|w| wins::select_tab(w.0, &title))).or(mine.first());
+        match found {
+            Some((h, _)) => {
+                self.close(false);
+                wins::activate(*h);
+            }
+            None => self.app(id, monitor),
+        }
     }
     /// A click on an app: start it, bring it forward, put it away, or go to its next window.
     fn app(&mut self, id: &str, monitor: isize) {

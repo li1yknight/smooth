@@ -23,6 +23,23 @@ pub fn id(h: HWND) -> isize {
 pub fn text(buf: &[u16]) -> String {
     String::from_utf16_lossy(&buf[..buf.iter().position(|c| *c == 0).unwrap_or(buf.len())])
 }
+/// The language of a keyboard layout, named in that language: `日本語 (日本)`, `中文 (台灣)`, `English (United States)`.
+/// Empty when Windows does not know it.
+pub fn input_name(hkl: isize) -> String {
+    use windows::Win32::Globalization::{GetLocaleInfoEx, LCIDToLocaleName, LOCALE_SNATIVEDISPLAYNAME};
+    let lang = (hkl as usize & 0xffff) as u32;
+    let mut name = [0u16; 85];
+    let mut out = [0u16; 128];
+    unsafe {
+        if lang == 0 || LCIDToLocaleName(lang, Some(&mut name), 0) == 0 {
+            return String::new();
+        }
+        if GetLocaleInfoEx(PCWSTR(name.as_ptr()), LOCALE_SNATIVEDISPLAYNAME, Some(&mut out)) == 0 {
+            return String::new();
+        }
+    }
+    text(&out)
+}
 /// Take over a string allocated by COM.
 pub fn take(p: PWSTR) -> String {
     unsafe {

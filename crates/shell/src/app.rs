@@ -70,6 +70,8 @@ pub enum Tick {
     Calendars,
     Github,
     Limits,
+    /// Has the input method changed?
+    Layout,
     Agents,
     /// Is there a new version?
     Update,
@@ -521,7 +523,7 @@ impl App {
         }
         // When does what the pill shows run out?
         let now = Instant::now();
-        let ends = [self.st.volume_until, self.st.toast.as_ref().map(|t| t.until), self.st.code.as_ref().map(|c| c.until), self.st.shot.map(|s| s.until)];
+        let ends = [self.st.volume_until, self.st.input.as_ref().map(|i| i.1), self.st.toast.as_ref().map(|t| t.until), self.st.code.as_ref().map(|c| c.until), self.st.shot.map(|s| s.until)];
         if let Some(t) = ends.into_iter().flatten().filter(|t| *t > now).min() {
             self.cancel(Tick::Pill);
             self.at(Tick::Pill, t);
@@ -576,6 +578,7 @@ impl App {
                 };
                 let _ = self.to.stats.send(ask);
             }
+            Tick::Layout => self.layout_changed(),
             Tick::Pill => {
                 let now = Instant::now();
                 if self.st.toast.as_ref().is_some_and(|t| t.until <= now) {
@@ -846,6 +849,21 @@ impl App {
         self.after(Tick::Windows, 40);
     }
     /// Something is about to be started: its window is to have the keyboard.
+    /// Windows 11 does not tell the shell when the input method changes, so this is asked after
+    /// the keys that switch it, and speaks only of a change.
+    fn layout_changed(&mut self) {
+        let hkl = wins::layout(wins::foreground());
+        if hkl == 0 || hkl == self.st.input_hkl {
+            return;
+        }
+        let first = self.st.input_hkl == 0;
+        self.st.input_hkl = hkl;
+        let name = util::input_name(hkl);
+        if !first && self.st.cfg.general.input_pill && !name.is_empty() {
+            self.st.input = Some((name, Instant::now() + Duration::from_millis(1500)));
+            self.dirty |= topic::PILL;
+        }
+    }
     pub fn expect(&mut self) {
         let known = self.st.wins.iter().filter(|w| !w.minimized).map(|w| w.hwnd).collect();
         let holder = wins::foreground();
@@ -1319,7 +1337,8 @@ impl App {
         let clips = g.clips_key && self.st.cfg.feeds.clipboard;
         keys::CLIPS.store(on && clips, Relaxed);
         keys::NOTES.store(on && self.st.cfg.home.notifications, Relaxed);
-        if win_only || alt_tab || on && (g.win_key || g.media_keys || clips) {
+        keys::LAYOUT.store(on && g.input_pill, Relaxed);
+        if win_only || alt_tab || on && (g.win_key || g.media_keys || clips || g.input_pill) {
             keys::start(self.link.post(Msg::Key));
         } else {
             keys::stop();
@@ -1328,6 +1347,9 @@ impl App {
     /// Hide the taskbar, take the keys: whatever the settings say.
     pub fn take_over(&mut self) {
         self.take_keys();
+        if self.st.input_hkl == 0 {
+            self.st.input_hkl = wins::layout(wins::foreground());
+        }
         let g = &self.st.cfg.general;
         let on = !self.run.trial;
         if on && g.replace_taskbar {
@@ -1543,7 +1565,7 @@ impl App {
         // A code is offered for longer than anyone wants the pill in the way.
         let code = st.code.as_ref().is_some_and(|c| c.until > now && (c.copied || c.until - now + secs > CODE));
         let shot = st.shot.is_some_and(|s| s.until > now);
-        st.volume_until.is_some_and(|t| t > now) || !full && (shot || st.toast.as_ref().is_some_and(|t| t.until > now) || code)
+        st.volume_until.is_some_and(|t| t > now) || st.input.as_ref().is_some_and(|i| i.1 > now) || !full && (shot || st.toast.as_ref().is_some_and(|t| t.until > now) || code)
     }
     /// Where the pointer is on the desktop. Automatic checks only pretend to have one.
     pub fn pointer(&self) -> (i32, i32) {

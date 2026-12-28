@@ -414,12 +414,18 @@ pub fn limits(link: &Link, cfg: &smooth_core::config::Ai) {
         let mut all = vec![];
         if cfg.claude {
             all.extend(std::fs::read_to_string(&f).ok().and_then(|t| usage::claude(&t, age(&f)?)));
+            // Before the app's file: it is as new, and knows when the limits start over.
+            all.extend(claude_account());
             all.extend(app.and_then(claude_app));
         }
         let home = cfg.codex.then(codex_home).flatten();
         let codex_since = home.as_ref().and_then(|p| age(&p.join("auth.json")));
         if let Some(home) = &home {
-            all.extend(codex(home.join("sessions"), codex_since));
+            // Codex asked directly knows the numbers even before a session wrote them down.
+            all.extend(codex_app(home).or_else(|| codex(home.join("sessions"), codex_since)));
+        }
+        if cfg.antigravity {
+            all.extend(antigravity());
         }
         let files = t3_files();
         let mut t3: Vec<Plan> = files.iter().flatten().filter_map(|f| usage::t3(&std::fs::read_to_string(f).ok()?)).collect();
@@ -482,6 +488,199 @@ fn claude_app(f: Dated) -> Option<Plan> {
         *kept = Some((f, text));
     }
     usage::claude_app(&kept.as_ref()?.1, os::util::now())
+}
+/// `smooth --limits`: what each source gives, to see why a ring is missing.
+pub fn print_limits() {
+    let cfg = smooth_core::config::Config::load(&crate::app::file("config.toml")).ai;
+    let f = claude_file();
+    let line = std::fs::read_to_string(&f).ok().and_then(|t| usage::claude(&t, age(&f)?));
+    let home = codex_home();
+    let found = [
+        ("Claude Code (status line)", line),
+        ("Claude (account)", claude_account()),
+        ("Claude (app)", claude_app_file().and_then(claude_app)),
+        ("Codex (app-server)", home.as_deref().and_then(codex_app)),
+        ("Codex (sessions)", home.as_ref().and_then(|h| codex(h.join("sessions"), None))),
+        ("Antigravity (running)", antigravity_live()),
+        ("Antigravity (with last seen)", antigravity()),
+    ];
+    println!("claude = {}, codex = {}, antigravity = {}", cfg.claude, cfg.codex, cfg.antigravity);
+    for (name, p) in found {
+        match p {
+            None => println!("{name}: nothing"),
+            Some(p) => {
+                let w: Vec<String> = p.windows.iter().map(|w| format!("{} {:.0}% used, {}s long, resets {}", if w.label.is_empty() { "-" } else { &w.label }, w.used, w.length, w.resets_at)).collect();
+                println!("{name}: {}", w.join(" | "));
+            }
+        }
+    }
+}
+/// Asks `codex app-server`, the way the Codex apps themselves do; it signs in by itself. Starting it
+/// takes seconds, so the answer is kept for five minutes.
+fn codex_app(home: &std::path::Path) -> Option<Plan> {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    static KEPT: Mutex<Option<(Instant, Option<Plan>)>> = Mutex::new(None);
+    let mut kept = KEPT.lock().unwrap();
+    if let Some(k) = kept.as_ref().filter(|k| k.0.elapsed() < Duration::from_secs(290)) {
+        return k.1.clone();
+    }
+    let local = PathBuf::from(std::env::var_os("LOCALAPPDATA")?);
+    // The one of the plugins starts fastest; the app keeps its own under a folder named by version.
+    let mut exes = vec![home.join(r"plugins\.plugin-appserver\codex.exe")];
+    let mut app: Vec<PathBuf> = std::fs::read_dir(local.join(r"OpenAI\Codex\bin")).into_iter().flatten().flatten().map(|e| e.path().join("codex.exe")).collect();
+    app.sort_by_key(|p| std::cmp::Reverse(age(p)));
+    exes.extend(app);
+    let exe = exes.into_iter().find(|p| p.is_file())?;
+    let ask = || -> Option<Plan> {
+        const NO_WINDOW: u32 = 0x0800_0000;
+        let mut child = Command::new(&exe).arg("app-server").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).creation_flags(NO_WINDOW).spawn().ok()?;
+        let mut input = child.stdin.take()?;
+        let out = child.stdout.take()?;
+        let (tx, rx) = channel::<String>();
+        std::thread::spawn(move || {
+            for l in BufReader::new(out).lines().map_while(Result::ok) {
+                if tx.send(l).is_err() {
+                    break;
+                }
+            }
+        });
+        let end = Instant::now() + Duration::from_secs(20);
+        let wait = |id: &str| -> Option<String> {
+            let mark = format!("\"id\":{id},");
+            loop {
+                let l = rx.recv_timeout(end.checked_duration_since(Instant::now())?).ok()?;
+                if l.starts_with('{') && l.contains(&mark) {
+                    return Some(l);
+                }
+            }
+        };
+        let answer = (|| {
+            writeln!(input, r#"{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{"clientInfo":{{"name":"smooth","title":"Smooth","version":"{}"}}}}}}"#, env!("CARGO_PKG_VERSION")).ok()?;
+            wait("1")?;
+            writeln!(input, r#"{{"jsonrpc":"2.0","method":"initialized"}}"#).ok()?;
+            writeln!(input, r#"{{"jsonrpc":"2.0","id":2,"method":"account/rateLimits/read"}}"#).ok()?;
+            wait("2")
+        })();
+        drop(input);
+        let _ = child.kill();
+        let _ = child.wait();
+        usage::codex_app(&answer?, os::util::now())
+    };
+    let plan = ask();
+    *kept = Some((Instant::now(), plan.clone()));
+    plan
+}
+/// Asks Anthropic how much of the plan is used, with the sign-in Claude Code keeps on this PC, the
+/// way its own `/usage` does: the Claude app need not run. The sign-in is only read; when it has run
+/// out, Claude Code itself is started to renew it. Kept five minutes.
+fn claude_account() -> Option<Plan> {
+    use std::os::windows::process::CommandExt;
+    static KEPT: Mutex<Option<(Instant, Option<Plan>)>> = Mutex::new(None);
+    let mut kept = KEPT.lock().unwrap();
+    if let Some(k) = kept.as_ref().filter(|k| k.0.elapsed() < Duration::from_secs(290)) {
+        return k.1.clone();
+    }
+    let dir = std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from).or_else(|| Some(PathBuf::from(std::env::var_os("USERPROFILE")?).join(".claude")))?;
+    let file = dir.join(".credentials.json");
+    let read = || -> Option<(String, i64)> {
+        let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).ok()?).ok()?;
+        let o = v.get("claudeAiOauth")?;
+        Some((o.get("accessToken")?.as_str()?.to_string(), o.get("expiresAt").and_then(|e| e.as_i64()).unwrap_or(0) / 1000))
+    };
+    let (mut token, ends) = read()?;
+    if ends <= os::util::now() + 60 {
+        // Any command of Claude Code renews a sign-in that ran out; this one costs nothing.
+        let local = PathBuf::from(std::env::var_os("LOCALAPPDATA")?);
+        let winget = std::fs::read_dir(local.join(r"Microsoft\WinGet\Packages"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("Anthropic.ClaudeCode")))
+            .map(|p| p.join("claude.exe"));
+        let exe = winget.filter(|p| p.is_file()).unwrap_or_else(|| PathBuf::from("claude"));
+        const NO_WINDOW: u32 = 0x0800_0000;
+        let quiet = std::process::Stdio::null;
+        let _ = std::process::Command::new(exe).args(["auth", "status"]).stdin(quiet()).stdout(quiet()).stderr(quiet()).creation_flags(NO_WINDOW).status();
+        token = read()?.0;
+    }
+    let headers = format!("Authorization: Bearer {token}\r\nanthropic-beta: oauth-2025-04-20\r\n");
+    let plan = os::web::get_with("https://api.anthropic.com/api/oauth/usage", &headers).ok().and_then(|j| usage::claude_account(&j, os::util::now()));
+    *kept = Some((Instant::now(), plan.clone()));
+    plan
+}
+/// What Antigravity said last. Closed, it uses nothing, so its numbers stay true until they start
+/// over, which the island already knows to count with.
+fn antigravity() -> Option<Plan> {
+    let kept = data_dir().join("antigravity.json");
+    if let Some(p) = antigravity_live() {
+        let windows: Vec<serde_json::Value> = p.windows.iter().map(|w| serde_json::json!({ "label": w.label, "used": w.used, "resets_at": w.resets_at, "length": w.length })).collect();
+        let _ = std::fs::write(&kept, serde_json::json!({ "seen": p.seen, "windows": windows }).to_string());
+        return Some(p);
+    }
+    let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(kept).ok()?).ok()?;
+    let windows: Vec<usage::Window> = v
+        .get("windows")?
+        .as_array()?
+        .iter()
+        .filter_map(|w| {
+            Some(usage::Window { label: w.get("label")?.as_str()?.into(), used: w.get("used")?.as_f64()? as f32, resets_at: w.get("resets_at")?.as_i64()?, length: w.get("length")?.as_i64()? })
+        })
+        .collect();
+    (!windows.is_empty()).then(|| Plan {
+        id: "antigravity".into(),
+        name: "Antigravity".into(),
+        maker: "Antigravity".into(),
+        windows,
+        seen: v.get("seen").and_then(|s| s.as_i64()).unwrap_or(0),
+        spare: 0,
+    })
+}
+/// Asks the language server of Antigravity while it runs. It says where it listens, and with which
+/// token, in a file of its own; only this computer is asked.
+fn antigravity_live() -> Option<Plan> {
+    use std::io::{Read, Write};
+    let dir = PathBuf::from(std::env::var_os("USERPROFILE")?).join(r".gemini\antigravity\daemon");
+    let mut hubs: Vec<PathBuf> = std::fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "json")).collect();
+    hubs.sort_by_key(|p| std::cmp::Reverse(age(p)));
+    hubs.iter().take(4).find_map(|hub| {
+        let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(hub).ok()?).ok()?;
+        let port = v.get("httpPort")?.as_u64().filter(|p| (1..=65535).contains(p))? as u16;
+        let token = v.get("csrfToken")?.as_str()?;
+        let body = r#"{"metadata":{"ideName":"antigravity","extensionName":"antigravity","locale":"en"}}"#;
+        let to = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+        let mut s = std::net::TcpStream::connect_timeout(&to, Duration::from_millis(800)).ok()?;
+        s.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
+        let req = format!(
+            "POST /exa.language_server_pb.LanguageServerService/GetUserStatus HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nConnect-Protocol-Version: 1\r\nX-Codeium-Csrf-Token: {token}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        s.write_all(req.as_bytes()).ok()?;
+        let mut raw = vec![];
+        s.take(4 << 20).read_to_end(&mut raw).ok()?;
+        let text = String::from_utf8_lossy(&raw);
+        let (head, rest) = text.split_once("\r\n\r\n")?;
+        if !head.starts_with("HTTP/1.1 200") {
+            return None;
+        }
+        let json = if head.to_ascii_lowercase().contains("transfer-encoding: chunked") { unchunk(rest) } else { rest.to_string() };
+        usage::antigravity(&json, os::util::now())
+    })
+}
+/// The body of a reply sent in pieces.
+fn unchunk(mut s: &str) -> String {
+    let mut out = String::new();
+    while let Some((size, rest)) = s.split_once("\r\n") {
+        let n = usize::from_str_radix(size.trim(), 16).unwrap_or(0);
+        if n == 0 || rest.len() < n {
+            break;
+        }
+        out.push_str(&rest[..n]);
+        s = rest[n..].strip_prefix("\r\n").unwrap_or(&rest[n..]);
+    }
+    out
 }
 fn codex_home() -> Option<PathBuf> {
     std::env::var_os("CODEX_HOME").filter(|p| !p.is_empty()).map(PathBuf::from).or_else(|| Some(PathBuf::from(std::env::var_os("USERPROFILE")?).join(".codex")))
