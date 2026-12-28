@@ -31,6 +31,10 @@ pub fn get(url: &str) -> Result<String> {
 pub fn get_with(url: &str, headers: &str) -> Result<String> {
     fetch_with(url, None, headers, LIMIT, |_| {}).map(|b| String::from_utf8_lossy(&b).into_owned())
 }
+/// Send a form and read the answer.
+pub fn post_form(url: &str, form: &str) -> Result<String> {
+    fetch_with(url, Some(form.as_bytes()), "Content-Type: application/x-www-form-urlencoded\r\n", LIMIT, |_| {}).map(|b| String::from_utf8_lossy(&b).into_owned())
+}
 /// Send `json` and read the answer.
 pub fn post_json(url: &str, json: &str) -> Result<String> {
     fetch_with(url, Some(json.as_bytes()), "Content-Type: application/json\r\n", LIMIT, |_| {}).map(|b| String::from_utf8_lossy(&b).into_owned())

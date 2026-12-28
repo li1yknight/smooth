@@ -263,6 +263,11 @@ impl<'a> Painter<'a> {
             unsafe { self.dc.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r(a), radiusX: q, radiusY: q }, &b, width, None) }
         }
     }
+    pub fn line(&self, x0: f32, y0: f32, x1: f32, y1: f32, width: f32, col: Color) {
+        if let Some(b) = self.brush(col) {
+            unsafe { self.dc.DrawLine(v2(x0, y0), v2(x1, y1), &b, width, None) }
+        }
+    }
     pub fn circle(&self, x: f32, y: f32, radius: f32, col: Color) {
         if let Some(b) = self.brush(col) {
             unsafe { self.dc.FillEllipse(&D2D1_ELLIPSE { point: v2(x, y), radiusX: radius, radiusY: radius }, &b) }

@@ -130,6 +130,7 @@ pub struct Services {
     pub net: Sender<net::Cmd>,
     /// While something needs them.
     pub notes: Option<Sender<notify::Cmd>>,
+    pub discord: Sender<smooth_platform::discord::Cmd>,
     pub light: Sender<power::Cmd>,
     pub power: Sender<power::Pick>,
     pub stats: Sender<StatsAsk>,
@@ -272,6 +273,7 @@ impl App {
             media: media::start(link.post(Msg::Track), link.post(Msg::Players)),
             net: net::start(link.post(Msg::Net)),
             notes: st.cfg.reads_notifications().then(|| notify::start(link.post(Msg::Notes))),
+            discord: smooth_platform::discord::start(link.post(Msg::Discord)),
             light: power::brightness(link.post(Msg::Screens)),
             power: power::schemes(link.post(Msg::Schemes)),
             stats: jobs::stats(&link),
@@ -1136,6 +1138,17 @@ impl App {
             Msg::Github(v) => {
                 st.github = v;
                 self.dirty |= topic::GITHUB;
+            }
+            Msg::Discord((n, v)) => {
+                let was = self.st.discord.clone();
+                self.st.discord.retain(|(p, _)| *p != n);
+                if let Some(v) = v {
+                    self.st.discord.push((n, v));
+                    self.st.discord.sort_by_key(|(p, _)| *p);
+                }
+                if self.st.discord != was {
+                    self.dirty |= topic::SOUND;
+                }
             }
             Msg::Devices(d) => {
                 if self.st.devices != d {

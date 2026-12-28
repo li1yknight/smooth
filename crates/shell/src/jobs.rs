@@ -57,6 +57,7 @@ pub enum Msg {
     Github(Vec<(Date, u8, u32)>),
     Limits(Vec<Plan>, Found),
     Devices(Vec<smooth_core::mice::Device>),
+    Discord((u8, Option<smooth_core::discord::Voice>)),
     Release(crate::update::Answer),
     /// How much of the new version is here, 0–1.
     Fetched(f32),

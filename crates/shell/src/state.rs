@@ -174,6 +174,8 @@ pub enum Act {
     ShowDesktop,
     CloseWindow(isize),
     Media(os::media::Cmd),
+    /// Turn the microphone (false) or the sound (true) of one Discord on or off.
+    Discord(u8, bool),
     /// Go to the app that plays, by its id: the window, or the tab, that has the song.
     Player(String),
     Timer(i64),
@@ -383,6 +385,8 @@ pub struct State {
     pub battery: Option<os::power::Battery>,
     /// Batteries of wireless mice and the like, as G HUB tells them.
     pub devices: Vec<smooth_core::mice::Device>,
+    /// Each Discord that is in a voice channel, by its pipe.
+    pub discord: Vec<(u8, smooth_core::discord::Voice)>,
     pub screens: Vec<os::power::Screen>,
     pub mode: Option<os::power::Mode>,
     pub plans: Vec<os::power::Plan>,
@@ -478,6 +482,7 @@ impl State {
             net: Default::default(),
             battery: None,
             devices: vec![],
+            discord: vec![],
             screens: vec![],
             mode: None,
             plans: vec![],

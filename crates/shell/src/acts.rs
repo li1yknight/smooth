@@ -125,6 +125,19 @@ impl App {
                 }
             }
             Act::Player(id) => self.player(&id, at.monitor),
+            Act::Discord(n, sound) => {
+                use smooth_platform::discord::Cmd;
+                let _ = self.to.discord.send(if sound { Cmd::Deaf(n) } else { Cmd::Mute(n) });
+                // Do not wait for Discord to answer.
+                if let Some((_, v)) = self.st.discord.iter_mut().find(|(p, _)| *p == n) {
+                    if sound {
+                        v.deaf ^= true;
+                    } else {
+                        v.mute ^= true;
+                    }
+                    self.dirty |= topic::SOUND;
+                }
+            }
             Act::Window(h) => {
                 self.close(false);
                 wins::activate(h);

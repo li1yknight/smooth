@@ -291,6 +291,34 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                     f.text(&degrees(st, w.temp), 13.0, 600, c.text);
                 });
             }
+            // Each Discord in a voice channel: its microphone and its sound, each a button, and the channel.
+            for (n, v) in &st.discord {
+                let (h, bad) = (f.h, c.bad);
+                f.gap(8.0);
+                let mic = f.x;
+                f.gap(5.0);
+                f.icon(if v.mute { g::MIC_OFF } else { g::MIC }, 14.0, if v.mute { bad } else { c.text });
+                f.gap(5.0);
+                let ears = f.x;
+                f.gap(5.0);
+                f.icon(g::HEADPHONES, 14.0, if v.deaf { bad } else { c.text });
+                f.gap(5.0);
+                let end = f.x;
+                f.gap(5.0);
+                let name: String = v.channel.chars().take(14).collect();
+                f.text(&name, 12.5, 400, c.dim);
+                f.gap(4.0);
+                if let Some(ui) = &mut f.ui {
+                    if v.deaf {
+                        // A line through the headphones, as Discord draws it.
+                        ui.p.line(ears + 5.0, h / 2.0 - 7.0, end - 5.0, h / 2.0 + 7.0, 1.6, bad);
+                    }
+                    let s = ui.spot(rect(mic, 6.0, ears - mic, h - 12.0), if v.mute { tr("Unmute") } else { tr("Mute") }, 10.0, Act::Discord(*n, false));
+                    s.detail = format!("Discord · {}", v.channel);
+                    let s = ui.spot(rect(ears, 6.0, end - ears, h - 12.0), if v.deaf { tr("Undeafen") } else { tr("Deafen") }, 10.0, Act::Discord(*n, true));
+                    s.detail = format!("Discord · {}", v.channel);
+                }
+            }
             let mut now = format!("{}, {}", if st.net.name.is_empty() { tr("Not connected") } else { &st.net.name }, percent(st.sound.volume));
             for d in &st.devices {
                 now += &format!(", {} {}{}", d.name, smooth_core::i18n::percent(d.percent), if d.charging { format!(" ({})", tr("Charging")) } else { String::new() });
