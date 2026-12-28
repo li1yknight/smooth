@@ -50,9 +50,90 @@ pub fn battery(json: &str, name: &str) -> Option<Device> {
     Some(Device { name: name.into(), percent, charging: flag("charging"), critical: flag("criticalLevel") })
 }
 
+/// HID++ 2.0, which Logitech receivers speak when G HUB is not there to ask.
+pub mod hidpp {
+    /// Long messages: report 0x11, then device, feature index, function and our id, then 16 bytes.
+    pub const LONG: u8 = 0x11;
+    pub const SIZE: usize = 20;
+    /// Tells our answers from what the device says by itself, which comes with 0.
+    const OURS: u8 = 0x0a;
+
+    pub const ROOT: u8 = 0;
+    pub const NAME: u16 = 0x0005;
+    pub const BATTERY_STATUS: u16 = 0x1000;
+    pub const BATTERY_VOLTAGE: u16 = 0x1001;
+    pub const UNIFIED_BATTERY: u16 = 0x1004;
+
+    pub fn request(device: u8, feature: u8, function: u8, params: &[u8]) -> [u8; SIZE] {
+        let mut r = [0u8; SIZE];
+        r[..4].copy_from_slice(&[LONG, device, feature, function << 4 | OURS]);
+        let n = params.len().min(SIZE - 4);
+        r[4..4 + n].copy_from_slice(&params[..n]);
+        r
+    }
+    /// What came back for a request.
+    pub enum Answer<'a> {
+        Params(&'a [u8]),
+        /// The receiver or the device said no: nothing is paired there, or it does not do that.
+        Refused,
+        /// About something else; keep listening.
+        Other,
+    }
+    pub fn answer(report: &[u8], device: u8, feature: u8, function: u8) -> Answer<'_> {
+        match report {
+            // HID++ 1.0 error: 0x10, device, 0x8f, the request's feature and function, error.
+            [0x10, d, 0x8f, f, ..] if *d == device && *f == feature => Answer::Refused,
+            // HID++ 2.0 error: feature index 0xff.
+            [LONG, d, 0xff, f, ..] if *d == device && *f == feature => Answer::Refused,
+            [LONG, d, f, x, rest @ ..] if *d == device && *f == feature && *x == (function << 4 | OURS) && rest.len() >= 16 => Answer::Params(rest),
+            _ => Answer::Other,
+        }
+    }
+    /// Per cent of a lithium cell from millivolts, as Logitech's own curve has it.
+    pub fn from_voltage(mv: u16) -> u8 {
+        const CURVE: [(u16, u8); 13] = [(4186, 100), (4067, 90), (3989, 80), (3922, 70), (3859, 60), (3811, 50), (3778, 40), (3751, 30), (3717, 20), (3671, 10), (3646, 5), (3579, 2), (3500, 0)];
+        if mv >= CURVE[0].0 {
+            return 100;
+        }
+        for w in CURVE.windows(2) {
+            let ((hv, hp), (lv, lp)) = (w[0], w[1]);
+            if mv >= lv {
+                return lp + ((mv - lv) as u32 * (hp - lp) as u32 / (hv - lv) as u32) as u8;
+            }
+        }
+        0
+    }
+    /// Per cent and whether it charges, from the answer of a battery feature.
+    pub fn battery(feature: u16, p: &[u8]) -> Option<(u8, bool)> {
+        match feature {
+            // get_status: state of charge, level, charging status (1, 2 charging; 3 full).
+            UNIFIED_BATTERY => Some((p[0].min(100), matches!(p[2], 1..=3))),
+            // get_level: per cent, next level, status (1 recharging, 2 almost full, 3 full).
+            BATTERY_STATUS => Some((p[0].min(100), matches!(p[2], 1..=3))),
+            // get_voltage: millivolts, then flags whose highest bit is charging.
+            BATTERY_VOLTAGE => Some((from_voltage(u16::from_be_bytes([p[0], p[1]])), p[2] & 0x80 != 0)),
+            _ => None,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn speaks_hidpp() {
+        use hidpp::*;
+        let r = request(1, ROOT, 0, &[0x10, 0x04]);
+        assert_eq!(&r[..6], &[0x11, 1, 0, 0x0a, 0x10, 0x04]);
+        let mut back = [0u8; SIZE];
+        back[..5].copy_from_slice(&[0x11, 1, 0, 0x0a, 7]);
+        assert!(matches!(answer(&back, 1, ROOT, 0), Answer::Params(p) if p[0] == 7));
+        assert!(matches!(answer(&back, 2, ROOT, 0), Answer::Other));
+        assert!(matches!(answer(&[0x10, 1, 0x8f, 0, 0x0a, 9, 0], 1, ROOT, 0), Answer::Refused));
+        assert_eq!([from_voltage(4200), from_voltage(3811), from_voltage(3794), from_voltage(3400)], [100, 50, 44, 0]);
+        assert_eq!(battery(UNIFIED_BATTERY, &[37, 4, 0, 0]), Some((37, false)));
+        assert_eq!(battery(BATTERY_VOLTAGE, &[0x0f, 0x00, 0x80]), Some((from_voltage(3840), true)));
+    }
     #[test]
     fn reads_g_hub() {
         let list = r#"{"path":"/devices/list","result":{"code":"SUCCESS"},"payload":{"deviceInfos":[

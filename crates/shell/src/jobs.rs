@@ -490,10 +490,16 @@ fn claude_app(f: Dated) -> Option<Plan> {
     }
     usage::claude_app(&kept.as_ref()?.1, os::util::now())
 }
-/// Batteries of mice, keyboards and headsets, from G HUB.
+/// Batteries of mice, keyboards and headsets: from G HUB while it runs, else from the receivers.
 pub fn devices(link: &Link) {
     let link = link.clone();
-    thread("devices", move || link.send(Msg::Devices(os::ghub::devices())));
+    thread("devices", move || {
+        let mut found = os::ghub::devices();
+        if found.is_empty() {
+            found = os::hidpp::devices();
+        }
+        link.send(Msg::Devices(found));
+    });
 }
 /// `smooth --limits`: what each source gives, to see why a ring is missing.
 pub fn print_limits() {
@@ -514,6 +520,11 @@ pub fn print_limits() {
     for d in os::ghub::devices() {
         println!("G HUB: {} {}%{}", d.name, d.percent, if d.charging { " charging" } else { "" });
     }
+    let t = Instant::now();
+    for d in os::hidpp::devices() {
+        println!("Receiver: {} {}%{}", d.name, d.percent, if d.charging { " charging" } else { "" });
+    }
+    println!("(receiver asked in {} ms)", t.elapsed().as_millis());
     for (name, p) in found {
         match p {
             None => println!("{name}: nothing"),
