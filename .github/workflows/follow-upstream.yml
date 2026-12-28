@@ -1,0 +1,81 @@
+# Keeps this fork's own changes (branch `custom`) on top of every release of fursonek/smooth, and
+# publishes the result here under the same version, where the running copies look for updates.
+# When the changes no longer fit the new version, this fails and GitHub sends a mail.
+name: follow upstream
+on:
+  schedule:
+    - cron: "23 */6 * * *"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release of fursonek/smooth to build on (empty: the newest)"
+        required: false
+
+permissions: {}
+concurrency: follow-upstream
+
+jobs:
+  follow:
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: bash
+    env:
+      GH_TOKEN: ${{ github.token }}
+      UPSTREAM: fursonek/smooth
+    steps:
+      - name: Is there a release we do not have?
+        id: up
+        run: |
+          tag="${{ inputs.tag }}"
+          [ -n "$tag" ] || tag=$(gh release view --repo "$UPSTREAM" --json tagName --jq .tagName)
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "Already have $tag"
+            echo "have=yes" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v4
+        if: steps.up.outputs.have != 'yes'
+        with:
+          ref: custom
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Put our changes on top of it
+        if: steps.up.outputs.have != 'yes'
+        env:
+          TAG: ${{ steps.up.outputs.tag }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add upstream "https://github.com/$UPSTREAM.git"
+          git fetch --no-tags upstream main "refs/tags/$TAG:refs/upstream/$TAG"
+          base=$(git merge-base HEAD upstream/main)
+          echo "Our changes: $(git rev-list --count "$base"..HEAD) commits on $(git describe --tags --always "$base" 2>/dev/null || echo "$base")"
+          git rebase --onto "refs/upstream/$TAG" "$base"
+
+      - if: steps.up.outputs.have != 'yes'
+        run: rustup update stable --no-self-update && rustup default stable
+
+      - if: steps.up.outputs.have != 'yes'
+        run: cargo test --workspace --locked
+
+      - name: Build
+        if: steps.up.outputs.have != 'yes'
+        env:
+          TAG: ${{ steps.up.outputs.tag }}
+        run: |
+          cargo build --release --locked -p smooth-shell
+          test "$(target/release/smooth.exe --version | tr -d '\r')" = "Smooth ${TAG#v}"
+          awk -v v="${TAG#v}" '/^## /{on = ($2 == v)} on && !/^## /' CHANGELOG.md > notes.md
+          printf '\n---\nBuilt on fursonek/smooth %s with the changes of this fork.\n' "$TAG" >> notes.md
+
+      # The tag points at `custom` as it is here; the program was built from it put on the release.
+      - name: Publish
+        if: steps.up.outputs.have != 'yes'
+        env:
+          TAG: ${{ steps.up.outputs.tag }}
+        run: gh release create "$TAG" target/release/smooth.exe --repo "$GITHUB_REPOSITORY" --target custom --title "Smooth ${TAG#v} (custom)" --notes-file notes.md
