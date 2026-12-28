@@ -46,11 +46,21 @@ pub fn start(post: Post<(u8, Option<Voice>)>) -> Sender<Cmd> {
 
 fn keep(n: u8, post: Post<(u8, Option<Voice>)>, cmds: Receiver<Cmd>) {
     loop {
-        let app = std::fs::read_to_string(data_dir().join("discord.json")).ok().and_then(|j| rpc::app(&j));
-        if let (Some(app), Some(p)) = (app, Pipe::open(n)) {
-            session(n, &p, &app, &post, &cmds);
-            post((n, None));
+        let apps = std::fs::read_to_string(data_dir().join("discord.json")).map(|j| rpc::apps(&j)).unwrap_or_default();
+        let mut i = 0;
+        // Each try is a new connection: an application is chosen once, at the handshake.
+        for _ in 0..apps.len() * 2 {
+            let Some(p) = Pipe::open(n) else { break };
+            match session(n, &p, &apps, i, &post, &cmds) {
+                Some(Next::App(j)) => i = j,
+                Some(Next::Done) => break,
+                None => {
+                    note(n, "ended");
+                    break;
+                }
+            }
         }
+        post((n, None));
         // Clicks while it is gone mean nothing.
         while cmds.try_recv().is_ok() {}
         std::thread::sleep(Duration::from_secs(10));
@@ -61,34 +71,91 @@ fn keep(n: u8, post: Post<(u8, Option<Voice>)>, cmds: Receiver<Cmd>) {
 static DECLINED: Mutex<Vec<String>> = Mutex::new(vec![]);
 static TOKENS: Mutex<()> = Mutex::new(());
 
-fn session(n: u8, p: &Pipe, app: &rpc::App, post: &Post<(u8, Option<Voice>)>, cmds: &Receiver<Cmd>) -> Option<()> {
+/// Steps of the connections, so that one that does not show can be understood. Never a code or a token.
+fn note(n: u8, what: &str) {
+    use std::io::Write;
+    let line = format!("{} pipe {n}: {what}\n", crate::util::now());
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(data_dir().join("discord.log")) {
+        let _ = f.write_all(line.as_bytes());
+    }
+}
+fn tail(id: &str) -> &str {
+    &id[id.len().saturating_sub(4)..]
+}
+
+/// How a connection ended.
+enum Next {
+    /// Connect again with this application: the user belongs to it, or the one tried was refused.
+    App(usize),
+    Done,
+}
+
+fn session(n: u8, p: &Pipe, apps: &[rpc::App], i: usize, post: &Post<(u8, Option<Voice>)>, cmds: &Receiver<Cmd>) -> Option<Next> {
+    let app = &apps[i];
     p.send(0, &rpc::handshake(&app.id))?;
-    let Said::Ready(user) = rpc::read(&p.wait(Duration::from_secs(5))?) else { return None };
-    let token = match stored(app, &user) {
+    let first = p.wait(Duration::from_secs(5))?;
+    let Said::Ready(user) = rpc::read(&first) else {
+        note(n, &format!("no READY: {}", first.chars().take(300).collect::<String>()));
+        return None;
+    };
+    note(n, &format!("ready with app {}, account …{}", i + 1, tail(&user)));
+    let mut have = kept(apps, &user);
+    if let Some(t) = &have {
+        match apps.iter().position(|a| a.id == t.app) {
+            Some(j) if j != i => return Some(Next::App(j)),
+            Some(_) => {}
+            // Its application was taken out of discord.json.
+            None => {
+                forget(&user);
+                have = None;
+            }
+        }
+    }
+    let token = match have.and_then(|t| fresh(app, &user, t)) {
         Some(t) => t,
         None => {
-            if DECLINED.lock().unwrap().contains(&user) {
-                return idle(p);
+            let key = format!("{user}/{}", app.id);
+            let after = (i + 1 < apps.len()).then_some(Next::App(i + 1));
+            if DECLINED.lock().unwrap().contains(&key) {
+                return match after {
+                    Some(next) => Some(next),
+                    None => {
+                        note(n, "no application is allowed for this account; waiting");
+                        idle(p).map(|_| Next::Done)
+                    }
+                };
             }
             p.send(1, &rpc::authorize(&app.id))?;
             // The user has to answer in Discord; give them time.
-            let code = match rpc::read(&p.wait(Duration::from_secs(300))?) {
+            let answer = p.wait(Duration::from_secs(300))?;
+            let code = match rpc::read(&answer) {
                 Said::Code(c) => c,
                 _ => {
-                    DECLINED.lock().unwrap().push(user);
-                    return None;
+                    note(n, &format!("app {} refused: {}", i + 1, answer.chars().take(300).collect::<String>()));
+                    DECLINED.lock().unwrap().push(key);
+                    return Some(after.unwrap_or(Next::Done));
                 }
             };
-            let t = crate::web::post_form("https://discord.com/api/oauth2/token", &rpc::code_form(app, &code)).ok().and_then(|j| rpc::token(&j, crate::util::now()))?;
+            let t = match crate::web::post_form("https://discord.com/api/oauth2/token", &rpc::code_form(app, &code)) {
+                Ok(j) => rpc::token(&j, crate::util::now(), &app.id),
+                Err(e) => {
+                    note(n, &format!("token exchange failed: {e}"));
+                    None
+                }
+            }?;
             save(&user, &t);
+            note(n, &format!("authorized app {}, token kept", i + 1));
             t.access
         }
     };
     p.send(1, &rpc::authenticate(&token))?;
-    if rpc::read(&p.wait(Duration::from_secs(5))?) != Said::Authenticated {
+    let answer = p.wait(Duration::from_secs(5))?;
+    if rpc::read(&answer) != Said::Authenticated {
+        note(n, &format!("authenticate failed: {}", answer.chars().take(300).collect::<String>()));
         forget(&user);
         return None;
     }
+    note(n, "connected");
     for m in [rpc::subscribe("VOICE_SETTINGS_UPDATE"), rpc::subscribe("VOICE_CHANNEL_SELECT"), rpc::ask("GET_SELECTED_VOICE_CHANNEL"), rpc::ask("GET_VOICE_SETTINGS")] {
         p.send(1, &m)?;
     }
@@ -128,19 +195,24 @@ fn idle(p: &Pipe) -> Option<()> {
 fn tokens_file() -> std::path::PathBuf {
     data_dir().join("discord-tokens.json")
 }
-/// A token that still works, renewed when it is about to run out.
-fn stored(app: &rpc::App, user: &str) -> Option<String> {
+/// The kept token of a user, with the application it is for; one kept before there could be several
+/// is for the first.
+fn kept(apps: &[rpc::App], user: &str) -> Option<rpc::Token> {
     let _held = TOKENS.lock().unwrap();
-    let all = rpc::tokens(&std::fs::read_to_string(tokens_file()).unwrap_or_default());
-    let t = all.get(user)?;
-    if t.expires > crate::util::now() + 3600 {
-        return Some(t.access.clone());
+    let mut t = rpc::tokens(&std::fs::read_to_string(tokens_file()).unwrap_or_default()).remove(user)?;
+    if t.app.is_empty() {
+        t.app = apps.first()?.id.clone();
     }
-    let fresh = crate::web::post_form("https://discord.com/api/oauth2/token", &rpc::refresh_form(app, &t.refresh)).ok().and_then(|j| rpc::token(&j, crate::util::now()))?;
-    let mut all = all;
-    all.insert(user.into(), fresh.clone());
-    let _ = std::fs::write(tokens_file(), rpc::tokens_json(&all));
-    Some(fresh.access)
+    Some(t)
+}
+/// A token that still works, renewed when it is about to run out.
+fn fresh(app: &rpc::App, user: &str, t: rpc::Token) -> Option<String> {
+    if t.expires > crate::util::now() + 3600 {
+        return Some(t.access);
+    }
+    let renewed = crate::web::post_form("https://discord.com/api/oauth2/token", &rpc::refresh_form(app, &t.refresh)).ok().and_then(|j| rpc::token(&j, crate::util::now(), &app.id))?;
+    save(user, &renewed);
+    Some(renewed.access)
 }
 fn save(user: &str, t: &rpc::Token) {
     let _held = TOKENS.lock().unwrap();

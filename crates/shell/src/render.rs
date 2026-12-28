@@ -91,6 +91,8 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "bar-discord" => {
             use smooth_core::discord::Voice;
             st.discord = vec![(0, Voice { channel: "General".into(), mute: true, deaf: false }), (1, Voice { channel: "雑談".into(), mute: false, deaf: true })];
+            let at = st.cfg.bar.order.iter().position(|i| *i == Island::Status).unwrap_or(0);
+            st.cfg.bar.order.insert(at, Island::Discord);
             return Some(vec![]);
         }
         "home" => What::Home,

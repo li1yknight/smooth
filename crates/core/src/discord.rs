@@ -20,10 +20,20 @@ pub struct App {
     pub id: String,
     pub secret: String,
 }
-pub fn app(json: &str) -> Option<App> {
-    let v: Value = serde_json::from_str(json).ok()?;
+fn one(v: &Value) -> Option<App> {
     let text = |k: &str| v.get(k).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(String::from);
     Some(App { id: text("client_id")?, secret: text("client_secret")? })
+}
+/// Discord lets only the owner of an application allow it, so each account may need its own:
+/// `{"client_id", "client_secret"}`, or `{"apps": [{…}, {…}]}`, or both.
+pub fn apps(json: &str) -> Vec<App> {
+    let Ok(v) = serde_json::from_str::<Value>(json) else { return vec![] };
+    let mut all: Vec<App> = one(&v).into_iter().collect();
+    all.extend(v.get("apps").and_then(Value::as_array).into_iter().flatten().filter_map(one));
+    // The same application twice is tried once, where it first came.
+    let mut seen = std::collections::HashSet::new();
+    all.retain(|a| seen.insert(a.id.clone()));
+    all
 }
 
 pub fn handshake(id: &str) -> String {
@@ -109,14 +119,17 @@ pub struct Token {
     pub refresh: String,
     /// Unix seconds.
     pub expires: i64,
+    /// The client id of the application it was given to; a token works only with that one.
+    pub app: String,
 }
 /// The answer of Discord's token endpoint.
-pub fn token(json: &str, now: i64) -> Option<Token> {
+pub fn token(json: &str, now: i64, app: &str) -> Option<Token> {
     let v: Value = serde_json::from_str(json).ok()?;
     Some(Token {
         access: v.get("access_token")?.as_str()?.into(),
         refresh: v.get("refresh_token").and_then(Value::as_str).unwrap_or("").into(),
         expires: now + v.get("expires_in").and_then(Value::as_i64).unwrap_or(3600),
+        app: app.into(),
     })
 }
 /// Tokens by the id of the user they are for, as kept on disk.
@@ -126,12 +139,12 @@ pub fn tokens(json: &str) -> BTreeMap<String, Token> {
     all.iter()
         .filter_map(|(user, t)| {
             let s = |k: &str| t.get(k).and_then(Value::as_str).map(String::from);
-            Some((user.clone(), Token { access: s("access")?, refresh: s("refresh").unwrap_or_default(), expires: t.get("expires")?.as_i64()? }))
+            Some((user.clone(), Token { access: s("access")?, refresh: s("refresh").unwrap_or_default(), expires: t.get("expires")?.as_i64()?, app: s("app").unwrap_or_default() }))
         })
         .collect()
 }
 pub fn tokens_json(all: &BTreeMap<String, Token>) -> String {
-    let m: serde_json::Map<String, Value> = all.iter().map(|(u, t)| (u.clone(), json!({ "access": t.access, "refresh": t.refresh, "expires": t.expires }))).collect();
+    let m: serde_json::Map<String, Value> = all.iter().map(|(u, t)| (u.clone(), json!({ "access": t.access, "refresh": t.refresh, "expires": t.expires, "app": t.app }))).collect();
     Value::Object(m).to_string()
 }
 
@@ -151,8 +164,10 @@ mod tests {
     use super::*;
     #[test]
     fn speaks_discord_rpc() {
-        assert_eq!(app(r#"{"client_id":"123","client_secret":" s3 "}"#), Some(App { id: "123".into(), secret: "s3".into() }));
-        assert_eq!(app(r#"{"client_id":"123","client_secret":""}"#), None);
+        assert_eq!(apps(r#"{"client_id":"123","client_secret":" s3 "}"#), [App { id: "123".into(), secret: "s3".into() }]);
+        assert!(apps(r#"{"client_id":"123","client_secret":""}"#).is_empty());
+        let two = apps(r#"{"client_id":"1","client_secret":"a","apps":[{"client_id":"2","client_secret":"b"},{"client_id":"1","client_secret":"a"}]}"#);
+        assert_eq!(two.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["1", "2"]);
         assert!(authorize("123").contains(r#""scopes":["rpc","rpc.voice.read","rpc.voice.write"]"#));
         assert!(set(Some(true), None).contains(r#""args":{"mute":true}"#));
         assert_eq!(read(r#"{"cmd":"DISPATCH","evt":"READY","data":{"user":{"id":"42"}}}"#), Said::Ready("42".into()));
@@ -162,7 +177,7 @@ mod tests {
         assert_eq!(read(r#"{"cmd":"GET_CHANNEL","data":{"name":"雑談"}}"#), Said::Channel(Some("雑談".into())));
         assert_eq!(read(r#"{"cmd":"DISPATCH","evt":"VOICE_CHANNEL_SELECT","data":{"channel_id":null}}"#), Said::Moved(None));
         assert_eq!(read(r#"{"cmd":"DISPATCH","evt":"VOICE_SETTINGS_UPDATE","data":{"mute":true,"deaf":false}}"#), Said::Settings { mute: true, deaf: false });
-        let t = token(r#"{"access_token":"a","refresh_token":"r","expires_in":604800}"#, 10).unwrap();
+        let t = token(r#"{"access_token":"a","refresh_token":"r","expires_in":604800}"#, 10, "1").unwrap();
         assert_eq!(t.expires, 604810);
         let mut all = BTreeMap::new();
         all.insert("42".to_string(), t.clone());
