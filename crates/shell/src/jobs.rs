@@ -71,6 +71,8 @@ pub enum Msg {
     ChosenIcon(String, String),
     /// Colour under the pointer while picking; `true` when it was clicked.
     Picked(Option<(Color, i32, i32, bool)>),
+    /// The Codex account script is done: what it said last, or what went wrong.
+    CodexAccount(Result<String, String>),
 }
 
 /// A way back to the interface's thread, which it wakes up.
@@ -538,12 +540,16 @@ pub fn print_limits() {
 }
 /// Asks `codex app-server`, the way the Codex apps themselves do; it signs in by itself. Starting it
 /// takes seconds, so the answer is kept for five minutes.
+static CODEX_KEPT: Mutex<Option<(Instant, Option<Plan>)>> = Mutex::new(None);
+/// Another account signed in: what Codex said before is someone else's.
+pub fn forget_codex() {
+    *CODEX_KEPT.lock().unwrap() = None;
+}
 fn codex_app(home: &std::path::Path) -> Option<Plan> {
     use std::io::{BufRead, BufReader, Write};
     use std::os::windows::process::CommandExt;
     use std::process::{Command, Stdio};
-    static KEPT: Mutex<Option<(Instant, Option<Plan>)>> = Mutex::new(None);
-    let mut kept = KEPT.lock().unwrap();
+    let mut kept = CODEX_KEPT.lock().unwrap();
     if let Some(k) = kept.as_ref().filter(|k| k.0.elapsed() < Duration::from_secs(290)) {
         return k.1.clone();
     }

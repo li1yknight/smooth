@@ -40,6 +40,10 @@ impl App {
         match a {
             Act::None | Act::Slide(_) => {}
             Act::Open(What::Menu(m)) => {
+                if m == Menu::Codex {
+                    self.st.codex = crate::codex::accounts();
+                    self.st.codex_unsaved = crate::codex::unsaved();
+                }
                 // A menu of the bar has nothing to do with the panel that is open next to it.
                 if matches!(at.slot, Slot::Bar(i) if self.panel().is_some_and(|p| grows_from(&self.st, p) != Some(i))) {
                     self.close(false);
@@ -411,6 +415,18 @@ impl App {
                 self.after(Tick::Limits, 0);
                 self.st.claude_ready = crate::install::claude_ready();
                 self.dirty |= topic::VIEW | topic::LIMITS;
+            }
+            Act::CodexUse(name) => {
+                self.say("Codex", &tr("Switching to {}…").replace("{}", &name));
+                crate::codex::run(&self.link, vec!["use".into(), name]);
+            }
+            Act::CodexSave => {
+                let name = crate::codex::name_for(self.st.codex_unsaved.as_deref().unwrap_or(""));
+                crate::codex::run(&self.link, vec!["save".into(), name]);
+            }
+            Act::CodexNew => {
+                self.say("Codex", tr("Signing out. Sign in with the other account, then save it here."));
+                crate::codex::run(&self.link, vec!["new".into()]);
             }
             Act::LookForUpdate => self.look_for_update(),
             Act::Update => {

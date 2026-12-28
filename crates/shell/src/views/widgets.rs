@@ -316,6 +316,21 @@ fn plan(ui: &mut Ui, r: Rect, p: &Plan) {
         let w = ui.p.measure(&old, 11.5, 400) + 4.0;
         ui.right(&old, h.cut_right(w), 11.5, 400, c.faint);
     }
+    if p.id == "codex" {
+        // Signing in with another ChatGPT account, which Codex itself cannot do.
+        let label = tr("Switch account");
+        // Both sides, the icon and the gap after it.
+        let w = ui.p.measure(label, 12.0, 400) + 9.0 * 2.0 + 14.0 + 5.0 + 4.0;
+        let mut b = h.cut_right(w);
+        b = rect(b.x, b.y - 3.0, b.w, 26.0);
+        h.cut_right(6.0);
+        ui.p.fill(b, 13.0, c.track);
+        let mut q = b.inset(9.0, 0.0);
+        ui.p.icon(g::PERSON, q.cut_left(14.0), 12.0, c.dim);
+        q.cut_left(5.0);
+        ui.text(label, q, 12.0, 400, c.text);
+        ui.spot(b, label, 13.0, Act::Open(What::Menu(Menu::Codex)));
+    }
     let w = ui.p.measure(&p.name, 14.0, 600).min(h.w) + 7.0;
     ui.text(&p.name, h.cut_left(w), 14.0, 600, c.text);
     if p.name != p.maker {

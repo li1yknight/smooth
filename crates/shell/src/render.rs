@@ -215,6 +215,12 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "menu-start" => What::Menu(Menu::StartApp("Notes".into())),
         "menu-language" => What::Menu(Menu::Language),
         "menu-uninstall" => What::Menu(Menu::Uninstall("Notes".into())),
+        "menu-codex" => {
+            let acc = |name: &str, email: &str, current| crate::codex::Account { name: name.into(), email: email.into(), current };
+            st.codex = vec![acc("personal", "me@example.com", false), acc("work", "me@work.example", true)];
+            st.codex_unsaved = None;
+            What::Menu(Menu::Codex)
+        }
         "tip" => What::Tip("Visual Studio Code".into()),
         "welcome0" => What::Welcome(0),
         "welcome1" => What::Welcome(1),

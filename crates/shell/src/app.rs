@@ -1156,6 +1156,16 @@ impl App {
                     self.dirty |= topic::POWER;
                 }
             }
+            Msg::CodexAccount(r) => {
+                match r {
+                    Ok(said) => self.say("Codex", &said),
+                    Err(e) => self.say(tr("That did not work"), &e),
+                }
+                self.st.codex = crate::codex::accounts();
+                self.st.codex_unsaved = crate::codex::unsaved();
+                // Its own app-server needs a moment after Codex starts again.
+                self.after(Tick::Limits, 8_000);
+            }
             Msg::Limits(accounts, found) => {
                 if st.found.codex_since != found.codex_since {
                     // A new account's lower usage is not a reset of the previous plan.
