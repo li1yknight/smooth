@@ -56,6 +56,7 @@ pub enum Msg {
     Events(Vec<Event>),
     Github(Vec<(Date, u8, u32)>),
     Limits(Vec<Plan>, Found),
+    Devices(Vec<smooth_core::mice::Device>),
     Release(crate::update::Answer),
     /// How much of the new version is here, 0–1.
     Fetched(f32),
@@ -489,6 +490,11 @@ fn claude_app(f: Dated) -> Option<Plan> {
     }
     usage::claude_app(&kept.as_ref()?.1, os::util::now())
 }
+/// Batteries of mice, keyboards and headsets, from G HUB.
+pub fn devices(link: &Link) {
+    let link = link.clone();
+    thread("devices", move || link.send(Msg::Devices(os::ghub::devices())));
+}
 /// `smooth --limits`: what each source gives, to see why a ring is missing.
 pub fn print_limits() {
     let cfg = smooth_core::config::Config::load(&crate::app::file("config.toml")).ai;
@@ -505,6 +511,9 @@ pub fn print_limits() {
         ("Antigravity (with last seen)", antigravity()),
     ];
     println!("claude = {}, codex = {}, antigravity = {}", cfg.claude, cfg.codex, cfg.antigravity);
+    for d in os::ghub::devices() {
+        println!("G HUB: {} {}%{}", d.name, d.percent, if d.charging { " charging" } else { "" });
+    }
     for (name, p) in found {
         match p {
             None => println!("{name}: nothing"),

@@ -381,6 +381,8 @@ pub struct State {
     pub mixer: bool,
     pub net: os::net::Net,
     pub battery: Option<os::power::Battery>,
+    /// Batteries of wireless mice and the like, as G HUB tells them.
+    pub devices: Vec<smooth_core::mice::Device>,
     pub screens: Vec<os::power::Screen>,
     pub mode: Option<os::power::Mode>,
     pub plans: Vec<os::power::Plan>,
@@ -475,6 +477,7 @@ impl State {
             mixer: false,
             net: Default::default(),
             battery: None,
+            devices: vec![],
             screens: vec![],
             mode: None,
             plans: vec![],

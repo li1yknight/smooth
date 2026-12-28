@@ -70,6 +70,8 @@ pub enum Tick {
     Calendars,
     Github,
     Limits,
+    /// Batteries of devices, from G HUB.
+    Devices,
     /// Has the input method changed?
     Layout,
     Agents,
@@ -353,7 +355,7 @@ impl App {
         a.wallpaper();
         a.power();
         let now = Instant::now();
-        for t in [Tick::Minute, Tick::Weather, Tick::Calendars, Tick::Github, Tick::Limits, Tick::Agents, Tick::Look] {
+        for t in [Tick::Minute, Tick::Weather, Tick::Calendars, Tick::Github, Tick::Limits, Tick::Devices, Tick::Agents, Tick::Look] {
             a.at(t, now);
         }
         a.arrived();
@@ -674,6 +676,12 @@ impl App {
                     jobs::github(&self.link, &self.st.cfg.feeds.github);
                     self.after(Tick::Github, 60 * 60_000);
                 }
+            }
+            Tick::Devices => {
+                jobs::devices(&self.link);
+                // Sooner while one is low, so that charging shows.
+                let low = self.st.devices.iter().any(|d| d.low());
+                self.after(Tick::Devices, if low { 60_000 } else { 300_000 });
             }
             Tick::Limits => {
                 jobs::limits(&self.link, &self.st.cfg.ai);
@@ -1128,6 +1136,12 @@ impl App {
             Msg::Github(v) => {
                 st.github = v;
                 self.dirty |= topic::GITHUB;
+            }
+            Msg::Devices(d) => {
+                if self.st.devices != d {
+                    self.st.devices = d;
+                    self.dirty |= topic::POWER;
+                }
             }
             Msg::Limits(accounts, found) => {
                 if st.found.codex_since != found.codex_since {
