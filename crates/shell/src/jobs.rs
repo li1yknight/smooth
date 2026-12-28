@@ -573,10 +573,10 @@ fn codex_app(home: &std::path::Path) -> Option<Plan> {
     plan
 }
 /// Asks Anthropic how much of the plan is used, with the sign-in Claude Code keeps on this PC, the
-/// way its own `/usage` does: the Claude app need not run. The sign-in is only read; when it has run
-/// out, Claude Code itself is started to renew it. Kept five minutes.
+/// way its own `/usage` does: the Claude app need not run. A sign-in that ran out is renewed the way
+/// Claude Code renews it, and written back for Claude Code, since the old one stops working then.
+/// Kept five minutes.
 fn claude_account() -> Option<Plan> {
-    use std::os::windows::process::CommandExt;
     static KEPT: Mutex<Option<(Instant, Option<Plan>)>> = Mutex::new(None);
     let mut kept = KEPT.lock().unwrap();
     if let Some(k) = kept.as_ref().filter(|k| k.0.elapsed() < Duration::from_secs(290)) {
@@ -584,32 +584,37 @@ fn claude_account() -> Option<Plan> {
     }
     let dir = std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from).or_else(|| Some(PathBuf::from(std::env::var_os("USERPROFILE")?).join(".claude")))?;
     let file = dir.join(".credentials.json");
-    let read = || -> Option<(String, i64)> {
-        let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).ok()?).ok()?;
-        let o = v.get("claudeAiOauth")?;
-        Some((o.get("accessToken")?.as_str()?.to_string(), o.get("expiresAt").and_then(|e| e.as_i64()).unwrap_or(0) / 1000))
-    };
-    let (mut token, ends) = read()?;
+    let mut all: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).ok()?).ok()?;
+    let o = all.get_mut("claudeAiOauth")?;
+    let mut token = o.get("accessToken")?.as_str()?.to_string();
+    let ends = o.get("expiresAt").and_then(|e| e.as_i64()).unwrap_or(0) / 1000;
     if ends <= os::util::now() + 60 {
-        // Any command of Claude Code renews a sign-in that ran out; this one costs nothing.
-        let local = PathBuf::from(std::env::var_os("LOCALAPPDATA")?);
-        let winget = std::fs::read_dir(local.join(r"Microsoft\WinGet\Packages"))
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|e| e.path())
-            .find(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("Anthropic.ClaudeCode")))
-            .map(|p| p.join("claude.exe"));
-        let exe = winget.filter(|p| p.is_file()).unwrap_or_else(|| PathBuf::from("claude"));
-        const NO_WINDOW: u32 = 0x0800_0000;
-        let quiet = std::process::Stdio::null;
-        let _ = std::process::Command::new(exe).args(["auth", "status"]).stdin(quiet()).stdout(quiet()).stderr(quiet()).creation_flags(NO_WINDOW).status();
-        token = read()?.0;
+        token = claude_renew(&file, &mut all)?;
     }
     let headers = format!("Authorization: Bearer {token}\r\nanthropic-beta: oauth-2025-04-20\r\n");
     let plan = os::web::get_with("https://api.anthropic.com/api/oauth/usage", &headers).ok().and_then(|j| usage::claude_account(&j, os::util::now()));
     *kept = Some((Instant::now(), plan.clone()));
     plan
+}
+/// Trade the refresh token for new ones, as Claude Code does, and keep them where it keeps them:
+/// written beside, then moved over, so that the file is never half there. The new access token.
+fn claude_renew(file: &std::path::Path, all: &mut serde_json::Value) -> Option<String> {
+    const CLIENT: &str = "9d1c250a-e61b-44d9-88ed-5944d1962f5e";
+    let o = all.get_mut("claudeAiOauth")?;
+    let refresh = o.get("refreshToken")?.as_str()?.to_string();
+    let ask = serde_json::json!({ "grant_type": "refresh_token", "refresh_token": refresh, "client_id": CLIENT }).to_string();
+    let answer: serde_json::Value = serde_json::from_str(&os::web::post_json("https://platform.claude.com/v1/oauth/token", &ask).ok()?).ok()?;
+    let token = answer.get("access_token")?.as_str()?.to_string();
+    let lasts = answer.get("expires_in").and_then(|e| e.as_i64()).unwrap_or(3600);
+    o["accessToken"] = token.clone().into();
+    o["expiresAt"] = ((os::util::now() + lasts) * 1000).into();
+    if let Some(r) = answer.get("refresh_token").and_then(|r| r.as_str()) {
+        o["refreshToken"] = r.into();
+    }
+    let beside = file.with_extension("json.smooth");
+    std::fs::write(&beside, serde_json::to_string(all).ok()?).ok()?;
+    std::fs::rename(&beside, file).ok()?;
+    Some(token)
 }
 /// What Antigravity said last. Closed, it uses nothing, so its numbers stay true until they start
 /// over, which the island already knows to count with.
