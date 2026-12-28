@@ -48,8 +48,26 @@ fn powrprof(name: PCSTR) -> Option<unsafe extern "system" fn() -> isize> {
     let h = (*DLL.get_or_init(|| unsafe { LoadLibraryExW(w!("powrprof.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32).ok().map(|h| h.0 as isize) }))?;
     unsafe { GetProcAddress(HMODULE(h as _), name) }
 }
-/// The slider in Windows' power settings. `None` when the current plan has no modes.
+/// The plan named Balanced; only under it does Windows show the slider of modes.
+const BALANCED_PLAN: GUID = GUID::from_u128(0x381b4222_f694_41f0_9685_ff5bb260df2e);
+fn active_plan() -> GUID {
+    unsafe {
+        let mut p = std::ptr::null_mut();
+        if PowerGetActiveScheme(None, &mut p).is_ok() && !p.is_null() {
+            let g = *p;
+            let _ = LocalFree(Some(HLOCAL(p as _)));
+            g
+        } else {
+            GUID::zeroed()
+        }
+    }
+}
+/// The slider in Windows' power settings. `None` when the current plan has no modes: under any
+/// plan but Balanced, such as High or Ultimate Performance, the answer would say Balanced anyway.
 pub fn mode() -> Option<Mode> {
+    if active_plan() != BALANCED_PLAN {
+        return None;
+    }
     unsafe {
         let f: unsafe extern "system" fn(*mut GUID) -> u32 = std::mem::transmute(powrprof(s!("PowerGetEffectiveOverlayScheme"))?);
         let mut g = GUID::zeroed();
@@ -79,15 +97,8 @@ pub struct Plan {
     pub active: bool,
 }
 pub fn plans() -> Vec<Plan> {
+    let active = active_plan();
     unsafe {
-        let mut p = std::ptr::null_mut();
-        let active = if PowerGetActiveScheme(None, &mut p).is_ok() && !p.is_null() {
-            let g = *p;
-            let _ = LocalFree(Some(HLOCAL(p as _)));
-            g
-        } else {
-            GUID::zeroed()
-        };
         let mut out = vec![];
         for i in 0.. {
             let (mut g, mut n) = (GUID::zeroed(), 16u32);
