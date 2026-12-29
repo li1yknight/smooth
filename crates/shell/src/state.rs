@@ -664,6 +664,8 @@ pub struct State {
     pub mixer: bool,
     pub net: os::net::Net,
     pub battery: Option<os::power::Battery>,
+    /// Batteries of wireless mice and the like, from G HUB or the receiver.
+    pub mice: Vec<smooth_core::mice::Device>,
     /// Not 0 while Windows saves energy, see `Ev::Saver`.
     pub saver: u8,
     pub can_hibernate: bool,
@@ -886,6 +888,7 @@ impl State {
             mixer: false,
             net: Default::default(),
             battery: None,
+            mice: vec![],
             saver: 0,
             can_hibernate: false,
             screens: vec![],

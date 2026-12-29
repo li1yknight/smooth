@@ -26,6 +26,7 @@ pub mod jumps;
 pub mod keyboard;
 pub mod layout;
 pub mod looks;
+pub mod mice;
 pub mod lyrics;
 pub mod night;
 pub mod qr;

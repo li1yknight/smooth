@@ -111,6 +111,7 @@ pub enum Msg {
     Events(u64, Vec<Event>),
     Github(u64, Vec<(Date, u8, u32)>),
     Limits(Vec<Plan>, Found),
+    Mice(Vec<smooth_core::mice::Device>),
     /// One of the programs has answered, or a file with limits was written.
     MoreLimits,
     Release(crate::update::Answer),
@@ -579,6 +580,17 @@ pub fn agents(link: &Link, by: Maker) {
     });
 }
 /// Tells the limits, and asks the programs themselves if what they left is old and somebody would see the answer.
+/// Batteries of mice, keyboards and headsets: from G HUB while it runs, else from the receivers.
+pub fn mice(link: &Link) {
+    let link = link.clone();
+    thread("mice", move || {
+        let mut found = os::ghub::devices();
+        if found.is_empty() {
+            found = os::hidpp::devices();
+        }
+        link.send(Msg::Mice(found));
+    });
+}
 pub fn limits(link: &Link, cfg: &Ai, by: Audience) {
     let (link, cfg) = (link.clone(), cfg.clone());
     thread("limits", move || {

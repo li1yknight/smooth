@@ -121,6 +121,8 @@ pub enum Tick {
     Calendars,
     Github,
     Limits,
+    /// Batteries of mice, from G HUB or the receiver.
+    Mice,
     Agents,
     /// Has somebody else changed the settings file?
     Reread,
@@ -597,7 +599,7 @@ impl App {
         a.wallpaper();
         a.power();
         let now = Instant::now();
-        for t in [Tick::Minute, Tick::Weather, Tick::Calendars, Tick::Github, Tick::Limits, Tick::Agents, Tick::Look] {
+        for t in [Tick::Minute, Tick::Weather, Tick::Calendars, Tick::Github, Tick::Limits, Tick::Mice, Tick::Agents, Tick::Look] {
             a.at(t, now);
         }
         a.look_at_keyboard();
@@ -1103,6 +1105,12 @@ impl App {
                     let minutes = if self.st.cfg.bar.zone(Island::Github).is_some() { 15 } else { 60 };
                     self.after(Tick::Github, minutes * 60_000);
                 }
+            }
+            Tick::Mice => {
+                jobs::mice(&self.link);
+                // Sooner while one is low, so that charging shows.
+                let low = self.st.mice.iter().any(|d| d.low());
+                self.after(Tick::Mice, if low { 60_000 } else { 300_000 });
             }
             Tick::Limits => {
                 let by = match self.panel() {
@@ -1874,6 +1882,12 @@ impl App {
                 if st.github != v {
                     st.github = v;
                     self.dirty |= topic::GITHUB;
+                }
+            }
+            Msg::Mice(d) => {
+                if self.st.mice != d {
+                    self.st.mice = d;
+                    self.dirty |= topic::POWER;
                 }
             }
             Msg::Limits(accounts, found) => {

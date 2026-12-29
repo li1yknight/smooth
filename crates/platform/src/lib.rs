@@ -10,6 +10,8 @@ pub mod badges;
 pub mod calendars;
 pub mod clipboard;
 pub mod copilot;
+pub mod ghub;
+pub mod hidpp;
 mod counters;
 pub mod desks;
 pub mod downloads;

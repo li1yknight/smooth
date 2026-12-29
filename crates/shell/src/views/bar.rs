@@ -674,6 +674,21 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                     }
                 });
             }
+            // Mice on a receiver, which Windows does not count among Bluetooth devices: rings like theirs.
+            if !st.mice.is_empty() {
+                let words: Vec<_> =
+                    st.mice.iter().map(|d| format!("{} {}{}", d.name, smooth_core::i18n::percent(d.percent), if d.charging { format!(" ({})", tr("Charging")) } else { String::new() })).collect();
+                chunk(f, &st.mice[0].name, words.join(comma()), Some(words.join(" · ")), Act::Toggle(What::Quick(Quick::Main)), &mut |f| {
+                    for (n, d) in st.mice.iter().enumerate() {
+                        f.gap(if n > 0 { 7.0 } else { 0.0 });
+                        f.add(20.0, |ui, r| {
+                            let col = if d.low() { c.bad } else { device_color(d.percent, &c) };
+                            ui.p.ring(r.cx(), r.cy(), 9.0, 2.0, d.percent as f32 / 100.0, col, c.track);
+                            ui.p.icon(if d.charging { g::BOLT } else { g::MOUSE }, r, 9.0, col);
+                        });
+                    }
+                });
+            }
             let shown = symbols(st);
             if !shown.is_empty() {
                 let words = status(st);
