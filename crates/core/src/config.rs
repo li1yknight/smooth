@@ -1061,6 +1061,8 @@ pub struct Ai {
     /// Ask Claude Code itself, which starts it for a moment. The same for Codex.
     pub ask_claude: bool,
     pub ask_codex: bool,
+    /// Ask the Antigravity that runs on this PC.
+    pub antigravity: bool,
     /// Read what Orca writes down.
     pub orca: bool,
     /// Files and https addresses with numbers of one's own.
@@ -1316,6 +1318,7 @@ impl Default for Ai {
             codex: true,
             ask_claude: false,
             ask_codex: false,
+            antigravity: true,
             orca: false,
             sources: vec![],
             number: Number::Fullest,

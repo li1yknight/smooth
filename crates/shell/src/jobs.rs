@@ -643,6 +643,9 @@ fn read_limits(cfg: &Ai) -> Option<(Vec<Plan>, Found)> {
     };
     all.extend(t3);
     all.extend(orca.into_iter().flatten());
+    if cfg.antigravity {
+        all.extend(antigravity());
+    }
     for s in &cfg.sources {
         let own = match s.starts_with("https://") {
             true => usage::own(&fetched(s), s, os::util::now()),
@@ -740,6 +743,83 @@ fn claude_app(f: Dated) -> Option<Plan> {
         *kept = Some((f, text));
     }
     usage::claude_app(&kept.as_ref()?.1, os::util::now())
+}
+/// What Antigravity said last. Closed, it uses nothing, so its numbers stay true until they start
+/// over, which the island already knows to count with.
+fn antigravity() -> Option<Plan> {
+    let kept = data_dir().join("antigravity.json");
+    if let Some(p) = antigravity_live() {
+        let windows: Vec<serde_json::Value> = p.windows.iter().map(|w| serde_json::json!({ "label": w.label, "used": w.used, "resets_at": w.resets_at, "length": w.length })).collect();
+        let _ = std::fs::write(&kept, serde_json::json!({ "seen": p.seen, "windows": windows }).to_string());
+        return Some(p);
+    }
+    let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(kept).ok()?).ok()?;
+    let windows: Vec<usage::Window> = v
+        .get("windows")?
+        .as_array()?
+        .iter()
+        .filter_map(|w| {
+            Some(usage::Window {
+                label: w.get("label")?.as_str()?.into(),
+                used: w.get("used")?.as_f64()? as f32,
+                resets_at: w.get("resets_at")?.as_i64()?,
+                length: w.get("length")?.as_i64()?,
+                worth: None,
+            })
+        })
+        .collect();
+    (!windows.is_empty()).then(|| Plan {
+        id: "antigravity".into(),
+        name: "Antigravity".into(),
+        maker: "Antigravity".into(),
+        windows,
+        seen: v.get("seen").and_then(|s| s.as_i64()).unwrap_or(0),
+        ..Default::default()
+    })
+}
+/// Asks the language server of Antigravity while it runs. It says where it listens, and with which
+/// token, in a file of its own; only this computer is asked.
+fn antigravity_live() -> Option<Plan> {
+    use std::io::{Read, Write};
+    let dir = PathBuf::from(std::env::var_os("USERPROFILE")?).join(r".gemini\antigravity\daemon");
+    let mut hubs: Vec<PathBuf> = std::fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "json")).collect();
+    hubs.sort_by_key(|p| std::cmp::Reverse(age(p)));
+    hubs.iter().take(4).find_map(|hub| {
+        let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(hub).ok()?).ok()?;
+        let port = v.get("httpPort")?.as_u64().filter(|p| (1..=65535).contains(p))? as u16;
+        let token = v.get("csrfToken")?.as_str()?;
+        let body = r#"{"metadata":{"ideName":"antigravity","extensionName":"antigravity","locale":"en"}}"#;
+        let to = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+        let mut s = std::net::TcpStream::connect_timeout(&to, Duration::from_millis(800)).ok()?;
+        s.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
+        let req = format!(
+            "POST /exa.language_server_pb.LanguageServerService/GetUserStatus HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nConnect-Protocol-Version: 1\r\nX-Codeium-Csrf-Token: {token}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        s.write_all(req.as_bytes()).ok()?;
+        let mut raw = vec![];
+        s.take(4 << 20).read_to_end(&mut raw).ok()?;
+        let text = String::from_utf8_lossy(&raw);
+        let (head, rest) = text.split_once("\r\n\r\n")?;
+        if !head.starts_with("HTTP/1.1 200") {
+            return None;
+        }
+        let json = if head.to_ascii_lowercase().contains("transfer-encoding: chunked") { unchunk(rest) } else { rest.to_string() };
+        usage::antigravity(&json, os::util::now())
+    })
+}
+/// The body of a reply sent in pieces.
+fn unchunk(mut s: &str) -> String {
+    let mut out = String::new();
+    while let Some((size, rest)) = s.split_once("\r\n") {
+        let n = usize::from_str_radix(size.trim(), 16).unwrap_or(0);
+        if n == 0 || rest.len() < n {
+            break;
+        }
+        out.push_str(&rest[..n]);
+        s = rest[n..].strip_prefix("\r\n").unwrap_or(&rest[n..]);
+    }
+    out
 }
 fn codex_home() -> Option<PathBuf> {
     std::env::var_os("CODEX_HOME").filter(|p| !p.is_empty()).map(PathBuf::from).or_else(|| Some(PathBuf::from(std::env::var_os("USERPROFILE")?).join(".codex")))

@@ -193,6 +193,30 @@ fn moment(v: &Value) -> Option<i64> {
     Some(t)
 }
 
+/// What the language server of Antigravity says to `GetUserStatus`: every model has a share left of
+/// one of two pools, Gemini, and Claude with GPT, which start over every five hours.
+pub fn antigravity(json: &str, seen: i64) -> Option<Plan> {
+    let v: Value = serde_json::from_str(json).ok()?;
+    let models = v.pointer("/userStatus/cascadeModelConfigData/clientModelConfigs")?.as_array()?;
+    let mut pools: Vec<(String, f64, i64)> = vec![];
+    for m in models {
+        let Some(q) = m.get("quotaInfo") else { continue };
+        let label = m.get("label").and_then(|l| l.as_str()).unwrap_or("");
+        let pool = if label.starts_with("Claude") || label.starts_with("GPT") { "Claude & GPT" } else { "Gemini" };
+        // Nothing written means nothing left: zero is left out of these answers.
+        let left = num(q, &["remainingFraction"]).unwrap_or(0.0).clamp(0.0, 1.0);
+        let resets_at = q.get("resetTime").and_then(moment).unwrap_or(0);
+        match pools.iter_mut().find(|p| p.0 == pool) {
+            Some(p) if left < p.1 => *p = (pool.into(), left, resets_at),
+            Some(_) => {}
+            None => pools.push((pool.into(), left, resets_at)),
+        }
+    }
+    pools.sort_by(|a, b| a.0.cmp(&b.0).reverse());
+    let windows: Vec<_> = pools.into_iter().map(|(label, left, resets_at)| Window { label, used: ((1.0 - left) * 100.0) as f32, resets_at, length: 5 * 3600, worth: None }).collect();
+    (!windows.is_empty()).then(|| Plan { id: "antigravity".into(), name: "Antigravity".into(), maker: "Antigravity".into(), windows, seen, ..Default::default() })
+}
+
 /// What Claude Code passes to a status line command on stdin.
 pub fn claude(json: &str, seen: i64) -> Option<Plan> {
     let v: Value = serde_json::from_str(json).ok()?;
@@ -589,6 +613,20 @@ mod tests {
         let all = vec![win(30.0, 0, 7 * DAY), win(20.0, 0, 18000), model];
         assert_eq!((lengths(all.clone(), true), lengths(all, false)), (vec![(20.0, 18000), (30.0, 7 * DAY)], vec![(30.0, 7 * DAY)]));
         assert_eq!((lengths(vec![win(5.0, 0, 30 * DAY)], true), lengths(vec![], true)), (vec![(5.0, 30 * DAY)], vec![]));
+    }
+    #[test]
+    fn reads_the_running_antigravity() {
+        let j = r#"{"userStatus":{"cascadeModelConfigData":{"clientModelConfigs":[
+            {"label":"Gemini Neon (High)","quotaInfo":{"remainingFraction":0.75,"resetTime":"2026-12-26T19:23:23Z"}},
+            {"label":"Gemini Carbon (Low)","quotaInfo":{"remainingFraction":0.9,"resetTime":"2026-12-26T19:23:23Z"}},
+            {"label":"Claude Opus 5.5 (High)","quotaInfo":{"resetTime":"2026-12-26T20:20:15Z"}},
+            {"label":"GPT-6","quotaInfo":{"remainingFraction":0.5}},
+            {"label":"No quota"}]}}}"#;
+        let p = antigravity(j, 1).unwrap();
+        let w: Vec<_> = p.windows.iter().map(|w| (w.label.as_str(), w.used.round() as i32)).collect();
+        assert_eq!(w, [("Gemini", 25), ("Claude & GPT", 100)]);
+        assert_eq!(p.windows[0].resets_at, Date::new(2026, 12, 26).days() * DAY + 19 * 3600 + 23 * 60 + 23);
+        assert_eq!(antigravity(r#"{"userStatus":{}}"#, 0), None);
     }
     #[test]
     fn reads_what_antigravity_prints() {
