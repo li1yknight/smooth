@@ -259,6 +259,33 @@ pub fn menu_of(process: u32, known: impl Fn(isize) -> bool) -> bool {
         open || !known(h) && IsWindowVisible(hwnd(h)).as_bool() && !IsIconic(hwnd(h)).as_bool()
     }
 }
+/// Choose the tab of a browser window whose name has `text` in it, the way a screen reader would.
+/// False when there is no such tab.
+pub fn select_tab(h: isize, text: &str) -> bool {
+    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+    use windows::Win32::System::Variant::VARIANT;
+    use windows::Win32::UI::Accessibility::*;
+    let want = text.to_lowercase();
+    if want.is_empty() {
+        return false;
+    }
+    unsafe {
+        let Ok(ua) = CoCreateInstance::<_, IUIAutomation>(&CUIAutomation, None, CLSCTX_INPROC_SERVER) else { return false };
+        let Ok(root) = ua.ElementFromHandle(hwnd(h)) else { return false };
+        let Ok(cond) = ua.CreatePropertyCondition(UIA_ControlTypePropertyId, &VARIANT::from(UIA_TabItemControlTypeId.0)) else { return false };
+        let Ok(all) = root.FindAll(TreeScope_Descendants, &cond) else { return false };
+        for i in 0..all.Length().unwrap_or(0) {
+            let Ok(e) = all.GetElement(i) else { continue };
+            if !e.CurrentName().is_ok_and(|n| n.to_string().to_lowercase().contains(&want)) {
+                continue;
+            }
+            if let Ok(p) = e.GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId) {
+                return p.Select().is_ok();
+            }
+        }
+        false
+    }
+}
 /// The window itself, or the main one if it is a dialog of it.
 pub fn root_owner(h: isize) -> isize {
     unsafe { id(GetAncestor(hwnd(h), GA_ROOTOWNER)) }

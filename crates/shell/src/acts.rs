@@ -167,7 +167,15 @@ impl App {
             Act::Playing(id) => {
                 let own: Vec<(isize, &str)> = self.st.wins.iter().filter(|w| self.st.owner.get(&w.hwnd) == Some(&id)).map(|w| (w.hwnd, w.title.as_str())).collect();
                 let song = self.st.track.as_ref().map_or("", |t| &t.title);
-                self.bring(&id, smooth_core::tasks::playing(song, &own, self.st.active));
+                let mut window = smooth_core::tasks::playing(song, &own, self.st.active);
+                // A browser that plays in a tab behind another names the other: choose that tab.
+                let low = song.to_lowercase();
+                if !low.is_empty() && !own.iter().any(|w| w.1.to_lowercase().contains(&low)) {
+                    if let Some(w) = own.iter().find(|w| wins::select_tab(w.0, song)) {
+                        window = Some(w.0);
+                    }
+                }
+                self.bring(&id, window);
             }
             Act::One(id, w) => self.turn_to(&self.st.icon_of(&id, w), &[w]),
             Act::Windows(id) => self.open(What::Windows(id), Some(at.monitor), Some(at.from)),
