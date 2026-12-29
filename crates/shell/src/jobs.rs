@@ -112,6 +112,7 @@ pub enum Msg {
     Github(u64, Vec<(Date, u8, u32)>),
     Limits(Vec<Plan>, Found),
     Mice(Vec<smooth_core::mice::Device>),
+    Discord((u8, Option<smooth_core::discord::Voice>)),
     /// One of the programs has answered, or a file with limits was written.
     MoreLimits,
     Release(crate::update::Answer),

@@ -164,6 +164,19 @@ impl App {
                     self.dirty |= topic::MEDIA;
                 }
             }
+            Act::Discord(n, sound) => {
+                use smooth_platform::discord::Cmd;
+                let _ = self.to.discord.send(if sound { Cmd::Deaf(n) } else { Cmd::Mute(n) });
+                // Do not wait for Discord to answer.
+                if let Some((_, v)) = self.st.discord.iter_mut().find(|(p, _)| *p == n) {
+                    if sound {
+                        v.deaf ^= true;
+                    } else {
+                        v.mute ^= true;
+                    }
+                    self.dirty |= topic::SOUND;
+                }
+            }
             Act::Playing(id) => {
                 let own: Vec<(isize, &str)> = self.st.wins.iter().filter(|w| self.st.owner.get(&w.hwnd) == Some(&id)).map(|w| (w.hwnd, w.title.as_str())).collect();
                 let song = self.st.track.as_ref().map_or("", |t| &t.title);

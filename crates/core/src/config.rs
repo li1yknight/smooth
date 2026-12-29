@@ -227,6 +227,7 @@ pub enum Island {
     Tray,
     Desktops,
     ShowDesktop,
+    Discord,
 }
 
 impl Island {
@@ -246,6 +247,7 @@ impl Island {
         Island::Tray,
         Island::Desktops,
         Island::ShowDesktop,
+        Island::Discord,
     ];
     /// Those that measure the computer.
     pub fn meter(self) -> bool {

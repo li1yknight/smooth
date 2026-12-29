@@ -227,6 +227,7 @@ struct Devices {
 
 pub struct Services {
     pub audio: Sender<audio::Cmd>,
+    pub discord: Sender<smooth_platform::discord::Cmd>,
     pub media: Sender<media::Cmd>,
     pub net: Sender<net::Cmd>,
     /// While something needs them.
@@ -459,6 +460,7 @@ impl App {
         media::quiet(&st.cfg.pill.quiet);
         let to = Services {
             audio: audio::start(link.post(Msg::Sound)),
+            discord: smooth_platform::discord::start(link.post(Msg::Discord)),
             media: media::start(link.post(Msg::Track), link.post(Msg::Players)),
             net: net::start(link.post(Msg::Net), link.post(|()| Msg::Device)),
             notes: st.cfg.reads_notifications().then(|| notify::start(link.post(Msg::Notes))),
@@ -1882,6 +1884,17 @@ impl App {
                 if st.github != v {
                     st.github = v;
                     self.dirty |= topic::GITHUB;
+                }
+            }
+            Msg::Discord((n, v)) => {
+                let was = self.st.discord.clone();
+                self.st.discord.retain(|(p, _)| *p != n);
+                if let Some(v) = v {
+                    self.st.discord.push((n, v));
+                    self.st.discord.sort_by_key(|(p, _)| *p);
+                }
+                if self.st.discord != was {
+                    self.dirty |= topic::SOUND;
                 }
             }
             Msg::Mice(d) => {

@@ -260,7 +260,7 @@ fn whole(st: &State, i: Island, monitor: isize) -> Option<(String, Act)> {
         Island::ScreenTime => w("Screen time"),
         Island::Wallpaper => w("Wallpaper"),
         Island::ShowDesktop => Some((super::settings::island_name(i).into(), Act::ShowDesktop)),
-        Island::Status | Island::Apps | Island::Tray | Island::Desktops => None,
+        Island::Status | Island::Apps | Island::Tray | Island::Desktops | Island::Discord => None,
     }
 }
 
@@ -619,6 +619,44 @@ fn busy(f: &mut Flow, form: Meters, glyph: char, load: Option<f32>, lately: &std
     f.add(52.0, |ui, r| curve(ui, rect(r.x, 11.0, r.w, r.h - 22.0), lately, 30, 1.6));
 }
 
+/// Each Discord that is in a voice channel: its microphone and its sound, each a button, and the
+/// channel. Nothing at all when none is, so that the island leaves the bar.
+fn discord(f: &mut Flow, st: &State) {
+    let c = f.c;
+    for (k, (n, v)) in st.discord.iter().enumerate() {
+        let (h, bad) = (f.h, c.bad);
+        f.gap(if k == 0 { 10.0 } else { 14.0 });
+        let mic = f.x;
+        f.gap(5.0);
+        f.icon(if v.mute { g::MIC_OFF } else { g::MIC }, 15.0, if v.mute { bad } else { c.text });
+        f.gap(5.0);
+        let ears = f.x;
+        f.gap(5.0);
+        f.icon(g::HEADPHONES, 15.0, if v.deaf { bad } else { c.text });
+        f.gap(5.0);
+        let end = f.x;
+        f.gap(5.0);
+        // An upright bar has no room for words.
+        if !f.down {
+            let name: String = v.channel.chars().take(14).collect();
+            f.text(&name, 12.5, 400, c.dim);
+        }
+        if let Some(ui) = &mut f.ui {
+            if v.deaf {
+                // A line through the headphones, as Discord draws it.
+                ui.p.line(ears + 5.0, h / 2.0 - 7.0, end - 5.0, h / 2.0 + 7.0, 1.6, bad);
+            }
+            let s = ui.spot(rect(mic, 6.0, ears - mic, h - 12.0), if v.mute { tr("Unmute") } else { tr("Mute") }, 10.0, Act::Discord(*n, false));
+            s.detail = format!("Discord · {}", v.channel);
+            let s = ui.spot(rect(ears, 6.0, end - ears, h - 12.0), tr("Sound"), 10.0, Act::Discord(*n, true));
+            s.detail = format!("Discord · {}", v.channel);
+        }
+    }
+    if !st.discord.is_empty() {
+        f.gap(12.0);
+    }
+}
+
 fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
     let c = f.c;
     let day = Date::of(st.now);
@@ -629,6 +667,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
         Island::Tray => return tray(f, st, ctx),
         Island::Desktops => return desks(f, st),
         Island::ShowDesktop => return f.add(H, |ui, r| ui.p.icon(g::SCREEN, r, 18.0, c.text)),
+        Island::Discord => return discord(f, st),
         Island::Status => {
             f.gap(6.0);
             let chunk = |f: &mut Flow, label: &str, detail: String, tip: Option<String>, act: Act, draw: &mut dyn FnMut(&mut Flow)| {
@@ -1866,7 +1905,8 @@ mod tests {
             for i in Island::ALL.iter().copied() {
                 let (w, h) = size(&st, &sh, ctx, i);
                 assert_eq!(w, if i == Island::Pill { PILL_H } else { H }, "{i:?}");
-                assert!(h > 0.0 || i == Island::Tray, "{i:?}");
+                // What has nothing to show leaves the bar instead.
+                assert!(h > 0.0 || matches!(i, Island::Tray | Island::Discord), "{i:?}");
             }
             assert_eq!(size(&st, &sh, ctx, Island::Pill).1, pill_slot(&st, &sh));
             // Pointed at it says all, and is as wide as on a bar that lies.

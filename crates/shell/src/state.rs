@@ -293,6 +293,8 @@ pub enum Act {
     Eject(u32),
     CloseWindow(isize),
     Media(os::media::Cmd),
+    /// Turn the microphone (false) or the sound (true) of one Discord on or off.
+    Discord(u8, bool),
     Timer(i64),
     Focus,
     TimerPause,
@@ -666,6 +668,8 @@ pub struct State {
     pub battery: Option<os::power::Battery>,
     /// Batteries of wireless mice and the like, from G HUB or the receiver.
     pub mice: Vec<smooth_core::mice::Device>,
+    /// Each Discord that is in a voice channel, by its pipe.
+    pub discord: Vec<(u8, smooth_core::discord::Voice)>,
     /// Not 0 while Windows saves energy, see `Ev::Saver`.
     pub saver: u8,
     pub can_hibernate: bool,
@@ -889,6 +893,7 @@ impl State {
             net: Default::default(),
             battery: None,
             mice: vec![],
+            discord: vec![],
             saver: 0,
             can_hibernate: false,
             screens: vec![],
