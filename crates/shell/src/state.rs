@@ -121,6 +121,8 @@ pub enum Menu {
     Sender(String, bool),
     /// A program that may have nothing but its icon in the notification area.
     Tray(Option<u32>, String),
+    /// The ChatGPT accounts of Codex.
+    Codex,
     /// The virtual desktops.
     Desktops,
     /// One from the list of those that take the most, and the question before it is ended. The list may look different by then.
@@ -395,6 +397,12 @@ pub enum Act {
     KeepSettings,
     LoadSettings,
     Claude(Claude),
+    /// Sign Codex in with this saved account.
+    CodexUse(String),
+    /// Keep the account Codex is signed in with now.
+    CodexSave,
+    /// Sign Codex out, to sign in with another account.
+    CodexNew,
     /// Ask for a new version now.
     LookForUpdate,
     Update,
@@ -737,6 +745,10 @@ pub struct State {
     pub screen: ScreenTime,
     pub habits: Habits,
     pub accounts: Vec<Plan>,
+    /// The saved ChatGPT accounts of Codex, read when their menu opens.
+    pub codex: Vec<crate::codex::Account>,
+    /// The account Codex is signed in with, when it is not saved.
+    pub codex_unsaved: Option<String>,
     pub found: crate::jobs::Found,
     pub github: Vec<(Date, u8, u32)>,
     pub update: Update,
@@ -940,6 +952,8 @@ impl State {
             screen: Default::default(),
             habits: Default::default(),
             accounts: vec![],
+            codex: vec![],
+            codex_unsaved: None,
             found: Default::default(),
             github: vec![],
             update: Update::default(),

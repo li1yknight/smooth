@@ -342,6 +342,27 @@ fn items(st: &State, ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
             }
             v
         }
+        Menu::Codex => {
+            if crate::codex::script().is_none() {
+                return vec![Some(Item { glyph: QUESTION, label: tr("The account switcher is missing").into(), act: Act::None, bad: false })];
+            }
+            let mut v: Vec<Option<Item>> = st
+                .codex
+                .iter()
+                .map(|a| {
+                    let label = if a.email.is_empty() { a.name.clone() } else { format!("{} · {}", a.name, a.email) };
+                    Some(Item { glyph: if a.current { g::CHECK } else { g::PERSON }, label, act: if a.current { Act::None } else { Act::CodexUse(a.name.clone()) }, bad: false })
+                })
+                .collect();
+            if let Some(email) = &st.codex_unsaved {
+                v.push(i(g::DOWNLOAD, &tr("Keep {}").replace("{}", email), Act::CodexSave));
+            }
+            if !v.is_empty() {
+                v.push(None);
+            }
+            v.push(i(g::ADD, tr("Sign in with another account"), Act::CodexNew));
+            v
+        }
         Menu::Stash(id) => {
             let Some(x) = st.stash.items.iter().find(|i| i.id == *id) else { return vec![] };
             let mut v = vec![

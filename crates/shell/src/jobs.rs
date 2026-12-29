@@ -141,6 +141,8 @@ pub enum Msg {
     Loaded(Option<Box<Config>>),
     /// Colour under the pointer while picking; `true` when it was clicked.
     Picked(Option<(Color, i32, i32, bool)>),
+    /// The Codex account script is done: what it said last, or what went wrong.
+    CodexAccount(Result<String, String>),
 }
 
 /// A way back to the interface's thread, which it wakes up.

@@ -1897,6 +1897,16 @@ impl App {
                     self.dirty |= topic::SOUND;
                 }
             }
+            Msg::CodexAccount(r) => {
+                match r {
+                    Ok(said) => self.say("Codex", &said),
+                    Err(e) => self.say(tr("That did not work"), &e),
+                }
+                self.st.codex = crate::codex::accounts();
+                self.st.codex_unsaved = crate::codex::unsaved();
+                // Codex needs a moment after it starts again.
+                self.after(Tick::Limits, 8_000);
+            }
             Msg::Mice(d) => {
                 if self.st.mice != d {
                     self.st.mice = d;
